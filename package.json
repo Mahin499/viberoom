@@ -1,0 +1,41 @@
+{
+  "name": "viberoom",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "test": "tsx --test tests/*.test.ts",
+    "test:browser": "playwright test"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.89.0",
+    "framer-motion": "^12.23.0",
+    "lucide-react": "^0.577.0",
+    "next": "^16.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "qrcode.react": "^4.2.0",
+    "jsqr": "^1.4.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.15",
+    "@playwright/test": "^1.58.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/youtube": "^0.1.2",
+    "eslint": "^9.39.0",
+    "eslint-config-next": "^16.2.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.3",
+    "tsx": "^4.20.0"
+  }
+}
