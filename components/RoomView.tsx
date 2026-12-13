@@ -30,6 +30,7 @@ import {
   Share2,
   ShieldAlert,
   SkipForward,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -191,6 +192,41 @@ function PendingApprovals({
           ))}
         </AnimatePresence>
       </div>
+    </section>
+  );
+}
+function AiUpNext({ r }: { r: Room }) {
+  if (r.queue.length > 0) return null;
+  const failures = (r as Room & { failures?: number }).failures ?? 0;
+  return (
+    <section
+      className="panel ai-up-next"
+      aria-label="AI DJ Up Next"
+    >
+      <div className="title-row">
+        <div className="section-title">
+          <Sparkles size={17} className="accent" />
+          <h3>✦ AI DJ — Up Next</h3>
+        </div>
+        {r.preparedNext && (
+          <span className="source-tag">Ready to play next</span>
+        )}
+      </div>
+      {r.preparedNext ? (
+        <div className="track">
+          <img src={r.preparedNext.song.art} alt="" />
+          <div className="track-text">
+            <strong>{r.preparedNext.song.title}</strong>
+            <small>{r.preparedNext.song.artist}</small>
+          </div>
+        </div>
+      ) : (
+        <p className="hint">
+          {failures >= 3
+            ? "No automatic track available right now."
+            : "AI DJ is preparing the next song..."}
+        </p>
+      )}
     </section>
   );
 }
@@ -585,6 +621,7 @@ export function RoomView({
               <SkipVotes r={r} guest={false} run={run} />
               <PendingApprovals r={r} act={act} notify={notify} />
               <Queue r={r} host run={run} />
+              <AiUpNext r={r} />
             </aside>
           </motion.div>
         ) : (

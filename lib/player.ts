@@ -65,7 +65,13 @@ export async function youtubeProvider(
     const player = new Y.Player(mount, {
       width: "100%",
       height: "100%",
-      playerVars: { controls: 1, playsinline: 1, origin: location.origin },
+      playerVars: {
+        controls: 1,
+        playsinline: 1,
+        loop: 0,
+        rel: 0,
+        origin: location.origin,
+      },
       events: {
         onReady: () => {
           ready = true;
@@ -93,7 +99,7 @@ export async function youtubeProvider(
           const current = (
             player as unknown as { getVideoData: () => { video_id?: string } }
           ).getVideoData()?.video_id;
-          if (e.data === Y.PlayerState.ENDED && current === loaded)
+          if (e.data === Y.PlayerState.ENDED && loaded && (!current || current === loaded))
             events.ended(loaded);
           else if (
             e.data === Y.PlayerState.PLAYING ||

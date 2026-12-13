@@ -163,6 +163,21 @@ export type Review = {
   time: string;
   manual: boolean;
 };
+export type PreparedNext = {
+  song: Song;
+  source: Source;
+  reason?: string;
+  version?: number;
+};
+export type PlayedEntry = {
+  videoId: string;
+  title: string;
+  artist: string;
+  canonicalKey?: string;
+  source: Source;
+  result: "playing" | "completed" | "skipped" | "failed";
+  playedAt: string;
+};
 export type Room = {
   membership?: { id: string; role: string }[];
   participantId?: string;
@@ -173,6 +188,8 @@ export type Room = {
   settings: Settings;
   version: number;
   current: Playback | null;
+  preparedNext?: PreparedNext | null;
+  bufferCount?: number;
   queue: Item[];
   skipVotes: number;
   skipVoted: boolean;
@@ -180,6 +197,7 @@ export type Room = {
   hostOnline: boolean;
   history: Review[];
   recent: string[];
+  playedHistory?: PlayedEntry[];
 };
 export const sortQueue = (items: Item[]) =>
   [...items].sort(
@@ -198,6 +216,81 @@ export function decide(ev: Evaluation, s: Settings): Decision {
   )
     return "rejected";
   return "approved";
+}
+export function canonicalArtist(artist = "") {
+  return artist
+    .toLowerCase()
+    .replace(/\s*-\s*topic\b/gi, "")
+    .replace(/\b(vevo|official|records|music|channel)\b/gi, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+export function canonicalTitle(title: string, artist = "") {
+  let s = title
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+    .replace(/[—–|]+/g, " - ");
+  const cleanArtist = canonicalArtist(artist);
+  if (cleanArtist && s.includes(" - ")) {
+    const [head, ...rest] = s.split(" - ");
+    const headNorm = head
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+    if (
+      headNorm === cleanArtist ||
+      (headNorm.length >= 3 && cleanArtist.includes(headNorm))
+    ) {
+      s = rest.join(" - ");
+    }
+  }
+  s = s
+    .replace(
+      /\s+-\s+(official|lyric|lyrics|live|remaster|remastered|audio|video|acoustic|unplugged|remix|slowed|reverb|karaoke|cover|mv|hd|4k|version|edit).*$/i,
+      "",
+    )
+    .replace(/\b(ft\.?|feat\.?|featuring)\b.*$/i, "")
+    .replace(
+      /\b(official|audio|video|lyric|lyrics|lyrical|music|live|version|remaster|remastered|acoustic|unplugged|remix|slowed|reverb|karaoke|cover|mv|hd|4k|hq|8d|full|song|topic|extended|radio|club|edit)\b/gi,
+      " ",
+    )
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+  return s;
+}
+export function canonicalSongKey(title: string, artist = "") {
+  const tk = canonicalTitle(title, artist);
+  const ak = canonicalArtist(artist);
+  return tk + (ak ? "::" + ak : "");
+}
+export function isDuplicateSong(
+  candidate: { videoId?: string; title: string; artist?: string },
+  existing: { videoId?: string; title: string; artist?: string },
+) {
+  if (
+    candidate.videoId &&
+    existing.videoId &&
+    candidate.videoId === existing.videoId
+  )
+    return true;
+  const ct = canonicalTitle(candidate.title, candidate.artist);
+  const et = canonicalTitle(existing.title, existing.artist);
+  if (!ct || !et) return false;
+  if (ct === et) {
+    const ca = canonicalArtist(candidate.artist);
+    const ea = canonicalArtist(existing.artist);
+    if (ct.includes(" ") || !ca || !ea || ca === ea || ca.includes(ea) || ea.includes(ca))
+      return true;
+  }
+  if (ct.length >= 8 && et.length >= 8 && (ct.includes(et) || et.includes(ct))) {
+    const ca = canonicalArtist(candidate.artist);
+    const ea = canonicalArtist(existing.artist);
+    if (!ca || !ea || ca === ea || ca.includes(ea) || ea.includes(ca))
+      return true;
+  }
+  return false;
 }
 export function criteria(s: Settings) {
   return {

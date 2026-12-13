@@ -623,6 +623,20 @@ progress::-moz-progress-bar {
   border-radius: 999px;
   padding: 1px 7px;
 }
+.ai-up-next {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 12%, var(--panel)),
+    var(--panel) 75%
+  );
+}
+.ai-up-next .title-row {
+  margin-bottom: 8px;
+}
+.ai-up-next .track {
+  border-bottom: 0;
+  padding: 4px 0 0;
+}
 .skeleton {
   animation: breathe 1s infinite alternate;
 }

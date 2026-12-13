@@ -1,8 +1,10 @@
 import { z } from "zod";
 import {
+  canonicalTitle,
   criteria,
   decide,
   evaluationSchema,
+  isDuplicateSong,
   type Room,
   type Settings,
   type Song,
@@ -132,6 +134,42 @@ export async function evaluate(
     };
   }
 }
+export const normSongTitle = canonicalTitle;
+
+const canonicalSchema = z.object({
+  original_title: z.string().min(1).max(150),
+  original_artist: z.string().max(150),
+});
+export async function identifyCanonical(
+  db: DB,
+  song: Song,
+): Promise<{ original_title: string; original_artist: string }> {
+  const fallback = {
+    original_title: canonicalTitle(song.title, song.artist),
+    original_artist: song.artist,
+  };
+  if (!process.env.GROQ_API_KEY) return fallback;
+  try {
+    return await cached(
+      db,
+      "canon:" + song.videoId,
+      () =>
+        groq(
+          canonicalSchema,
+          "Identify the original canonical song title and primary original artist from this YouTube metadata, stripping labels like Official Video, Live, Lyrics, Cover, Remix, or channel names.",
+          {
+            title: song.title,
+            channel: song.artist,
+            description: (song.description || "").slice(0, 300),
+          },
+        ),
+      24 * 7,
+    );
+  } catch {
+    return fallback;
+  }
+}
+
 const suggestions = z.object({
   recommendations: z
     .array(
@@ -144,25 +182,64 @@ const suggestions = z.object({
       }),
     )
     .min(1)
-    .max(5),
+    .max(12),
 });
-export async function recommend(db: DB, room: Room) {
-  const { data } = await db
-    .from("ai_recommendations")
-    .select("queries")
-    .eq("room_id", room.id)
-    .eq("settings_version", room.version)
-    .gt("created_at", new Date(Date.now() - 3600000).toISOString())
-    .maybeSingle();
-  if (data) return suggestions.parse(data.queries).recommendations;
+export async function recommend(
+  db: DB,
+  room: Room,
+  avoidSongs: { videoId?: string; title: string; artist?: string }[] = [],
+  varietyHint = false,
+) {
+  if (!varietyHint) {
+    const { data } = await db
+      .from("ai_recommendations")
+      .select("queries")
+      .eq("room_id", room.id)
+      .eq("settings_version", room.version)
+      .gt("created_at", new Date(Date.now() - 3600000).toISOString())
+      .maybeSingle();
+    if (data) {
+      const parsed = suggestions.parse(data.queries).recommendations;
+      const unused = parsed.filter(
+        (r) =>
+          !avoidSongs.some((a) =>
+            isDuplicateSong({ title: r.title, artist: r.artist }, a),
+          ),
+      );
+      if (unused.length >= 2 || (parsed.length === 1 && unused.length === 1))
+        return unused;
+    }
+  }
+  const playedList = [
+    ...(room.current
+      ? [{ title: room.current.song.title, artist: room.current.song.artist }]
+      : []),
+    ...(room.preparedNext
+      ? [
+          {
+            title: room.preparedNext.song.title,
+            artist: room.preparedNext.song.artist,
+          },
+        ]
+      : []),
+    ...(room.playedHistory || []).map((p) => ({
+      title: p.title || p.videoId,
+      artist: p.artist || "",
+      status: p.result,
+    })),
+  ].slice(0, 200);
   const result = await groq(
     suggestions,
-    "Suggest three distinct real tracks suited to the room, including official-audio search queries. Avoid recently played tracks and queued requests. Never supply video IDs.",
+    "Suggest 10 distinct real tracks suited to the selected occasion and preferred languages, including official-audio search queries. Recommend different songs suitable for the selected occasion. Do not recommend any song that has already played or been skipped during this room session, including alternative recordings, live versions, lyric videos, remixes or uploads of the same song. Never supply video IDs." +
+      (varietyHint
+        ? " Previous suggestions overlapped already-played songs; pick completely different artists, albums, decades, and sub-styles."
+        : ""),
     {
       criteria: criteria(room.settings),
       recent: room.recent,
+      played_history: playedList,
       requests: room.queue.map((i) => i.song.title),
-      history: room.history.slice(0, 12).map((i) => i.song.title),
+      history: room.history.slice(0, 20).map((i) => i.song.title),
     },
   );
   await db

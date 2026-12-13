@@ -26,6 +26,15 @@ export async function databaseFixture() {
     "utf8",
   );
   await db.exec(upkeep.split("create extension if not exists pg_cron;")[0]);
+  await db.exec(
+    await readFile(
+      new URL(
+        "../supabase/migrations/003_ai_dj_buffer_and_history.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
   const host = randomUUID(),
     guests = [randomUUID(), randomUUID(), randomUUID()],
     code = "MUSIC7";

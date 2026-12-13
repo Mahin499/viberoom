@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  canonicalTitle,
   criteria,
   decide,
   defaults,
   evaluationSchema,
+  isDuplicateSong,
   settingsSchema,
   sortQueue,
   type Evaluation,
@@ -151,5 +153,47 @@ test("playlist catalog covers all categories and prioritizes room occasion & lan
   );
   assert.ok(
     wedding.slice(0, 6).some((p) => p.title.startsWith("Malayalam")),
+  );
+});
+test("canonical song identity detects official audio, music video, live, lyric and remastered versions", () => {
+  const base = {
+    videoId: "vid00000001",
+    title: "Shape of You — Official Music Video",
+    artist: "Ed Sheeran",
+  };
+  for (const variant of [
+    {
+      videoId: "vid00000002",
+      title: "Ed Sheeran - Shape of You (Official Audio)",
+      artist: "Ed Sheeran - Topic",
+    },
+    {
+      videoId: "vid00000003",
+      title: "Shape of You (Lyrics)",
+      artist: "Lyric Hub",
+    },
+    {
+      videoId: "vid00000004",
+      title: "Shape of You — Live at Wembley",
+      artist: "Concert Archive",
+    },
+    {
+      videoId: "vid00000005",
+      title: "Shape of You [Remastered 2024]",
+      artist: "Ed Sheeran",
+    },
+  ]) {
+    assert.equal(isDuplicateSong(variant, base), true);
+  }
+  assert.equal(
+    canonicalTitle("Ed Sheeran - Shape of You (Official Audio)", "Ed Sheeran"),
+    "shape of you",
+  );
+  assert.equal(
+    isDuplicateSong(
+      { videoId: "vid00000006", title: "Blinding Lights", artist: "The Weeknd" },
+      base,
+    ),
+    false,
   );
 });

@@ -220,15 +220,164 @@ test("provider contracts, cache reuse, fail-closed decisions and validated DJ se
         const out = await prepare(db, "actor", room);
         assert.equal(out.prepared, 1);
         assert.equal(recommended, 1);
-        const recorded = commands[0].payload as {
-          song: { videoId: string };
-          source: string;
-          decision: string;
-        };
-        assert.equal(recorded.song.videoId, "testvideo02");
-        assert.equal(recorded.source, fallback ? "Occasion Playlist" : "AI DJ");
-        assert.equal(recorded.decision, "approved");
+        assert.equal(commands[0].op, "buffer");
+        const buffered = (
+          commands[0].payload as {
+            items: { song: { videoId: string }; source: string }[];
+          }
+        ).items[0];
+        assert.equal(buffered.song.videoId, "testvideo02");
+        assert.equal(buffered.source, fallback ? "Occasion Playlist" : "AI DJ");
       }
+    },
+  );
+  await t.test(
+    "prepare avoids duplicate recordings of already-played songs by normalized title",
+    async () => {
+      const { db, commands } = providerFixture();
+      const room = newDemo();
+      room.queue = [];
+      room.history = [];
+      room.preparedNext = null;
+      room.playedHistory = [
+        {
+          videoId: "oldvid99999",
+          title: "Lantern Waltz (Official Audio)",
+          artist: "River Ensemble",
+          source: "AI DJ",
+          result: "completed",
+          playedAt: new Date().toISOString(),
+        },
+      ];
+      globalThis.fetch = async (input, options) => {
+        const u = new URL(String(input));
+        if (u.hostname === "api.groq.com") {
+          const b = JSON.parse(String(options?.body));
+          if (b.messages[0].content.startsWith("Suggest")) {
+            return chat({
+              recommendations: [
+                {
+                  title: "Lantern Waltz (Live)",
+                  artist: "River Ensemble",
+                  genre: "Pop",
+                  language: "English",
+                  search_query: "Lantern Waltz Live",
+                },
+                {
+                  title: "Fresh Horizon",
+                  artist: "River Ensemble",
+                  genre: "Pop",
+                  language: "English",
+                  search_query: "Fresh Horizon River Ensemble",
+                },
+              ],
+            });
+          }
+          return chat(result);
+        }
+        if (u.pathname.endsWith("/search"))
+          return Response.json({
+            items: [{ id: { videoId: "freshvid001" } }],
+          });
+        return Response.json({
+          items: [
+            {
+              ...video("freshvid001", true),
+              snippet: {
+                ...video("freshvid001", true).snippet,
+                title: "Fresh Horizon",
+              },
+            },
+          ],
+        });
+      };
+      const out = await prepare(db, "actor", room);
+      assert.equal(out.prepared, 1);
+      const buffered = (
+        commands[0].payload as {
+          items: { song: { videoId: string; title: string } }[];
+        }
+      ).items;
+      assert.equal(buffered.length, 1);
+      assert.equal(buffered[0].song.videoId, "freshvid001");
+    },
+  );
+  await t.test(
+    "retries with variety hint when Groq returns only already-played songs",
+    async () => {
+      const { db, commands } = providerFixture();
+      const room = newDemo();
+      room.queue = [];
+      room.history = [];
+      room.preparedNext = null;
+      room.playedHistory = [
+        {
+          videoId: "oldvid11111",
+          title: "Shape of You",
+          artist: "Ed Sheeran",
+          source: "AI DJ",
+          result: "skipped",
+          playedAt: new Date().toISOString(),
+        },
+      ];
+      let suggestCalls = 0;
+      globalThis.fetch = async (input, options) => {
+        const u = new URL(String(input));
+        if (u.hostname === "api.groq.com") {
+          const b = JSON.parse(String(options?.body));
+          if (b.messages[0].content.startsWith("Suggest")) {
+            suggestCalls++;
+            return chat({
+              recommendations:
+                suggestCalls === 1
+                  ? [
+                      {
+                        title: "Shape of You (Live)",
+                        artist: "Ed Sheeran",
+                        genre: "Pop",
+                        language: "English",
+                        search_query: "Shape of You Live",
+                      },
+                    ]
+                  : [
+                      {
+                        title: "Counting Stars",
+                        artist: "OneRepublic",
+                        genre: "Pop",
+                        language: "English",
+                        search_query: "Counting Stars OneRepublic",
+                      },
+                    ],
+            });
+          }
+          return chat(result);
+        }
+        if (u.pathname.endsWith("/search"))
+          return Response.json({
+            items: [{ id: { videoId: "countvid001" } }],
+          });
+        return Response.json({
+          items: [
+            {
+              ...video("countvid001", true),
+              snippet: {
+                ...video("countvid001", true).snippet,
+                title: "Counting Stars",
+                channelTitle: "OneRepublic - Topic",
+              },
+            },
+          ],
+        });
+      };
+      const out = await prepare(db, "actor", room);
+      assert.equal(suggestCalls, 2);
+      assert.equal(out.prepared, 1);
+      const buffered = (
+        commands[0].payload as {
+          items: { song: { videoId: string; title: string } }[];
+        }
+      ).items;
+      assert.equal(buffered[0].song.videoId, "countvid001");
     },
   );
 });

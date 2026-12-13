@@ -176,6 +176,7 @@ export function Player({
   const activeTrack = r.current?.id;
   const version = r.version;
   const queueCount = r.queue.length;
+  const readyCount = (r.preparedNext ? 1 : 0) + (r.bufferCount || 0);
   useEffect(() => {
     if (!owned || demo) return;
     let active = true;
@@ -194,15 +195,24 @@ export function Player({
         if (!r.current) {
           await act("playback/start", { expected: null });
         }
-        if (r.queue.length === 0 && Date.now() - lastDJ.current > 60000) {
+        const latest = live.current.r;
+        const buffered =
+          (latest.preparedNext ? 1 : 0) + (latest.bufferCount || 0);
+        if (
+          latest.queue.length === 0 &&
+          buffered < 2 &&
+          Date.now() - lastDJ.current > 4000
+        ) {
           lastDJ.current = Date.now();
           setWorking(true);
           const result = await act("ai/recommend");
-          if (!r.current) {
+          if (!live.current.r.current) {
             await act("playback/start", { expected: null });
             if (!result.prepared && !live.current.r.current)
               setIssue(
-                "No automatic track is ready. Check pending approvals or add a song.",
+                result.exhausted
+                  ? "No unplayed automatic tracks are available. Add a song manually or adjust occasion settings."
+                  : "No automatic track is ready. Check pending approvals or add a song.",
               );
           }
         }
@@ -214,12 +224,12 @@ export function Player({
       }
     }
     void ensure();
-    const t = setInterval(ensure, 18000);
+    const t = setInterval(ensure, 12000);
     return () => {
       active = false;
       clearInterval(t);
     };
-  }, [owned, demo, activeTrack, version, queueCount]);
+  }, [owned, demo, activeTrack, version, queueCount, readyCount]);
   async function play() {
     if (!owned) return;
     if (issue && !ready) {

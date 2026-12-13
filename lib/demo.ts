@@ -84,10 +84,28 @@ export function newDemo(): Room {
       ),
     ],
     recent: [demoSongs[0].videoId],
+    preparedNext: {
+      song: demoSongs[4],
+      source: "AI DJ",
+      reason: "Matched to House Party",
+    },
+    bufferCount: 4,
+    playedHistory: [
+      {
+        videoId: demoSongs[0].videoId,
+        title: demoSongs[0].title,
+        artist: demoSongs[0].artist,
+        source: "AI DJ",
+        result: "playing",
+        playedAt: now(),
+      },
+    ],
   };
 }
-export function demoNext(r: Room): Room {
-  const [next, ...rest] = sortQueue(r.queue);
+function pickNextDemoSong(
+  r: Room,
+  avoidIds: Set<string>,
+): { song: Song; source: Source } {
   const index = /Trip|Drive/.test(r.settings.occasion)
     ? 1
     : /Chill|Study|Meditation/.test(r.settings.occasion)
@@ -95,26 +113,74 @@ export function demoNext(r: Room): Room {
       : /Fest|College/.test(r.settings.occasion)
         ? 3
         : 4;
-  const song =
-    next?.song ||
-    demoSongs[
-      (index + (r.current?.song.videoId === demoSongs[index].videoId ? 1 : 0)) %
-        6
-    ];
+  for (let offset = 0; offset < 6; offset++) {
+    const candidate = demoSongs[(index + offset) % 6];
+    if (!avoidIds.has(candidate.videoId)) {
+      return {
+        song: candidate,
+        source: r.settings.aiDj ? "AI DJ" : "Occasion Playlist",
+      };
+    }
+  }
+  const fallback =
+    demoSongs
+      .slice(0, 6)
+      .find((s) => s.videoId !== r.current?.song.videoId) || demoSongs[0];
+  return {
+    song: fallback,
+    source: r.settings.aiDj ? "AI DJ" : "Occasion Playlist",
+  };
+}
+export function demoNext(r: Room): Room {
+  const [next, ...rest] = sortQueue(r.queue);
+  const avoid = new Set([
+    ...(r.current ? [r.current.song.videoId] : []),
+    ...r.recent,
+    ...rest.map((q) => q.song.videoId),
+  ]);
+  const chosen = next
+    ? { song: next.song, source: next.source }
+    : r.preparedNext &&
+        !avoid.has(r.preparedNext.song.videoId) &&
+        (r.settings.aiDj || r.preparedNext.source === "Occasion Playlist") &&
+        (!r.preparedNext.reason ||
+          r.preparedNext.reason.includes(
+            r.settings.customOccasion || r.settings.occasion,
+          ))
+      ? { song: r.preparedNext.song, source: r.preparedNext.source }
+      : pickNextDemoSong(r, avoid);
+  const nextAvoid = new Set([...avoid, chosen.song.videoId]);
+  const upcoming = pickNextDemoSong(r, nextAvoid);
   return {
     ...r,
     current: {
       id: crypto.randomUUID(),
-      song,
-      source: next?.source || (r.settings.aiDj ? "AI DJ" : "Occasion Playlist"),
+      song: chosen.song,
+      source: chosen.source,
       position: 0,
       playing: true,
       startedAt: now(),
     },
+    preparedNext: {
+      song: upcoming.song,
+      source: upcoming.source,
+      reason: "Matched to " + (r.settings.customOccasion || r.settings.occasion),
+    },
     queue: rest,
     skipVotes: 0,
     skipVoted: false,
-    recent: [song.videoId, ...r.recent].slice(0, 16),
+    recent: [chosen.song.videoId, ...r.recent].slice(0, 16),
+    playedHistory: [
+      {
+        videoId: chosen.song.videoId,
+        title: chosen.song.title,
+        artist: chosen.song.artist,
+        source: chosen.source,
+        result: "playing" as const,
+        playedAt: now(),
+      },
+      ...(r.playedHistory || []),
+    ].slice(0, 50),
   };
 }
 export function demoAction(
@@ -129,6 +195,7 @@ export function demoAction(
     case "rooms/settings":
       room.settings = p.settings as Settings;
       room.version++;
+      room.preparedNext = null;
       break;
     case "rooms/close":
       room.status = "closed";

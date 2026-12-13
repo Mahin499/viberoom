@@ -164,3 +164,101 @@ test("PostgreSQL room lifecycle with one host and three independent participants
     },
   );
 });
+test("AI fallback buffer, 32 consecutive non-repeating transitions, canonical deduplication, guest override and manual re-request", async (t) => {
+  const f = await databaseFixture();
+  const { db, host, guests, cmd, add, snapshot, song } = f;
+  const ctrl = randomUUID();
+  t.after(() => db.close());
+  await cmd(host, "lease", { controller: ctrl });
+  const batch = Array.from({ length: 35 }, (_, i) => ({
+    song: { ...song(20 + i), title: "Unique Song " + (20 + i) },
+    source: "AI DJ",
+    reason: "Occasion match",
+  }));
+  await cmd(host, "buffer", { version: 1, items: batch });
+  let r = await snapshot();
+  assert.ok(r.preparedNext);
+  assert.equal(r.preparedNext.song.videoId, song(20).videoId);
+  assert.equal(r.bufferCount, 34);
+  assert.equal(r.queue.length, 0);
+
+  await cmd(host, "start", { controller: ctrl, expected: null });
+  r = await snapshot();
+  assert.equal(r.current?.song.videoId, song(20).videoId);
+  assert.equal(r.preparedNext?.song.videoId, song(21).videoId);
+
+  const seenIds = new Set<string>([r.current!.song.videoId]);
+  const seenTitles = new Set<string>([r.current!.song.title]);
+  for (let step = 0; step < 32; step++) {
+    if (step === 3) {
+      await add(99, "approved", "Guest Queue", guests[0], 1);
+      assert.equal((await snapshot()).queue.length, 1);
+    }
+    const op = step % 2 === 0 ? "admin-skip" : "ended";
+    await cmd(host, op, { controller: ctrl, expected: r.current!.id });
+    r = await snapshot();
+    assert.ok(r.current);
+    if (step === 3) {
+      assert.equal(r.current.song.videoId, song(99).videoId);
+    }
+    assert.equal(seenIds.has(r.current.song.videoId), false);
+    assert.equal(seenTitles.has(r.current.song.title), false);
+    seenIds.add(r.current.song.videoId);
+    seenTitles.add(r.current.song.title);
+  }
+  assert.equal(seenIds.size, 33);
+  assert.equal(seenTitles.size, 33);
+
+  // Attempt to buffer Live / Lyric versions of already-played song 20 with new video IDs.
+  await cmd(host, "buffer", {
+    version: 1,
+    items: [
+      {
+        song: {
+          ...song(20),
+          videoId: "altvid00020",
+          title: "Unique Song 20 (Live)",
+        },
+        source: "AI DJ",
+        reason: "Duplicate variant",
+      },
+      {
+        song: {
+          ...song(20),
+          videoId: "altvid00021",
+          title: "Unique Song 20 (Lyrics)",
+        },
+        source: "AI DJ",
+        reason: "Duplicate variant",
+      },
+    ],
+  });
+  r = await snapshot();
+  assert.notEqual(r.preparedNext?.song.videoId, "altvid00020");
+  assert.notEqual(r.preparedNext?.song.videoId, "altvid00021");
+
+  // Manual guest re-request of a previously played song IS allowed while AI DJ still excludes it.
+  await cmd(guests[0], "record", {
+    song: { ...song(20), title: "Unique Song 20" },
+    decision: "approved",
+    reason: "Manual guest request",
+    version: 1,
+    source: "Guest Queue",
+  });
+  assert.ok((await snapshot()).queue.some((q) => q.song.videoId === song(20).videoId));
+
+  const hist = r.playedHistory || [];
+  assert.ok(hist.some((h) => h.result === "skipped"));
+  assert.ok(hist.some((h) => h.result === "completed"));
+  assert.ok(hist.some((h) => h.result === "playing"));
+
+  await cmd(host, "settings", {
+    settings: { ...f.settings, occasion: "Road Trip" },
+    version: 1,
+  });
+  r = await snapshot();
+  assert.equal(r.preparedNext, null);
+  assert.equal(r.bufferCount, 0);
+  // Session playback history persists even after occasion changes.
+  assert.ok((r.playedHistory || []).length >= 33);
+});

@@ -311,6 +311,12 @@ test("one host and three isolated guest browsers share a database room", async (
       "Tum Kya Kiya (Live)",
       { timeout: 30000 },
     );
+    await expect(host.getByLabel("AI DJ Up Next")).toHaveCount(0);
+    await host.getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(host.locator(".player-body h2")).toHaveText("Velvet Echo", {
+      timeout: 30000,
+    });
+    await expect(host.getByLabel("AI DJ Up Next")).toBeVisible();
     await host.reload();
     await expect(
       host.getByRole("heading", { name: "Invite guests" }),

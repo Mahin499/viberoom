@@ -178,7 +178,24 @@ async function handle(req: NextRequest, context: Context) {
         p.position = z.number().min(0).max(604800).parse(input.position);
         p.playing = z.boolean().parse(input.playing);
       }
-      return ok(await command(db, actor, code, op, p));
+      const result = await command(db, actor, code, op, p);
+      if (["start", "next", "admin-skip", "ended", "error"].includes(op)) {
+        const after = await snapshot(db, actor, code);
+        if (!after.current && after.failures < 3) {
+          try {
+            const prep = await prepare(db, actor, after);
+            if (prep.prepared > 0 || after.queue.length > 0) {
+              await command(db, actor, code, "start", {
+                controller: p.controller,
+                expected: null,
+              });
+            }
+          } catch {
+            /* Surface current room state if fallback preparation fails. */
+          }
+        }
+      }
+      return ok(result);
     }
     const room = await snapshot(db, actor, code);
     if (room.status === "closed")
