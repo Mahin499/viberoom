@@ -15,6 +15,13 @@ async function main() {
     vr_limit: ["k", "maximum", "seconds"],
     vr_lock: ["k", "owner_token", "seconds"],
   };
+  const longTrack = {
+    ...demoSongs[0],
+    videoId: "longvideo99",
+    title:
+      "Kesariya - Brahmāstra | Ranbir Kapoor | Alia Bhatt | Pritam | Arijit Singh | Official_Full_Audio_4K_Remastered_Version_2026",
+    artist: "Sony Music India Official Artist Channel - Topic Very Long Name",
+  };
   const tracks = demoSongs.map((s, i) => ({
     ...s,
     videoId: "testvideo" + String(i).padStart(2, "0"),
@@ -105,10 +112,14 @@ async function main() {
       const path = url.pathname.split("/").pop();
       if (path === "search_cache") {
         const key = url.searchParams.get("id")?.slice(3);
-        const song = tracks.find((t) => "video:" + t.videoId === key);
+        const song = [...tracks, longTrack].find(
+          (t) => "video:" + t.videoId === key,
+        );
         if (song) return send(200, [{ search_results: song }]);
         if (key === "search:" + digest("studio"))
           return send(200, [{ search_results: tracks }]);
+        if (key === "search:" + digest("longtitle"))
+          return send(200, [{ search_results: [longTrack] }]);
       }
       if (path === "work_locks" && req.method === "DELETE") {
         const k = url.searchParams.get("id")?.slice(3),

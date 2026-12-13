@@ -44,6 +44,10 @@
 * {
   box-sizing: border-box;
 }
+html,
+body {
+  overflow-x: clip;
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -300,6 +304,11 @@ footer,
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 17px;
+  min-width: 0;
+  max-width: 100%;
+}
+.panel {
+  overflow: hidden;
 }
 .panel,
 .presets {

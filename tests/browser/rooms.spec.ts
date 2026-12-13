@@ -182,6 +182,48 @@ test("one host and three isolated guest browsers share a database room", async (
     await expect(
       guests[0].getByText("Song approved. Added to queue.", { exact: true }),
     ).toBeVisible();
+    await guests[0].getByRole("searchbox").fill("longtitle");
+    await guests[0].getByRole("button", { name: "Search music" }).click();
+    const longAdd = guests[0].getByRole("button", { name: /Add Kesariya/ });
+    await expect(longAdd).toBeVisible();
+    const addBox = await longAdd.boundingBox();
+    expect(addBox).not.toBeNull();
+    expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(390);
+    await longAdd.click();
+    await expect(
+      guests[0].getByText("Song approved. Added to queue.", { exact: true }),
+    ).toBeVisible();
+    expect(
+      await guests[0].evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+    await guests[0]
+      .getByRole("navigation")
+      .getByRole("button", { name: "Queue" })
+      .click();
+    const longVote = guests[0].getByRole("button", { name: /Upvote Kesariya/ });
+    await expect(longVote).toBeVisible();
+    const voteBox = await longVote.boundingBox();
+    expect(voteBox).not.toBeNull();
+    expect(voteBox!.x + voteBox!.width).toBeLessThanOrEqual(390);
+    expect(
+      await guests[0].evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+    await host.getByRole("searchbox").fill("longtitle");
+    await host.getByRole("button", { name: "Search music" }).click();
+    const hostAdd = host.getByRole("button", { name: /Add Kesariya/ });
+    await expect(hostAdd).toBeVisible();
+    const hostAddBox = await hostAdd.boundingBox();
+    expect(hostAddBox).not.toBeNull();
+    expect(hostAddBox!.x + hostAddBox!.width).toBeLessThanOrEqual(1340);
+    expect(
+      await host.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
     await guests[1]
       .getByRole("navigation")
       .getByRole("button", { name: "Queue" })

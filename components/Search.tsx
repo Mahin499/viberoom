@@ -150,7 +150,7 @@ export function Search({
           </motion.p>
         )}
       </AnimatePresence>
-      <div>
+      <div className="track-list">
         {songs.map((s, idx) => (
           <motion.div
             key={s.videoId}
