@@ -10,28 +10,33 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Dialog } from "./Controls";
+import { Discovery } from "./Discovery";
 import { api } from "@/lib/client";
-import { formatTime, type Song } from "@/lib/model";
+import { formatTime, type Room, type Song } from "@/lib/model";
 import { demoSongs } from "@/lib/demo";
 import type { Action } from "@/hooks/useRoom";
 export function Search({
-  code,
+  room,
   demo,
+  host,
   act,
   notify,
 }: {
-  code: string;
+  room: Room;
   demo: boolean;
+  host: boolean;
   act: Action;
   notify: (msg: string) => void;
 }) {
+  const code = room.code;
+  const aiFilter = room.settings.aiFilter;
   const [query, setQuery] = useState(""),
-    [songs, setSongs] = useState<Song[]>(demo ? demoSongs.slice(4) : []),
+    [songs, setSongs] = useState<Song[]>([]),
     [loading, setLoading] = useState(false),
     [searched, setSearched] = useState(false),
     [error, setError] = useState(""),
     [adding, setAdding] = useState(""),
-    [added, setAdded] = useState(""),
+    [addedIds, setAddedIds] = useState<Set<string>>(() => new Set()),
     [rejected, setRejected] = useState("");
   async function find(assisted = false) {
     if (loading || query.trim().length < 2) return;
@@ -72,12 +77,17 @@ export function Search({
     try {
       if (demo) await new Promise((r) => setTimeout(r, 450));
       const v = await act("music/add", { videoId: song.videoId });
-      if (v.decision === "rejected") setRejected(String(v.reason));
-      else if (v.decision === "review_required")
-        notify("Waiting for host approval.");
-      else {
-        setAdded(song.videoId);
-        notify("Song approved. Added to queue.");
+      if (!host && v.decision === "rejected") setRejected(String(v.reason));
+      else if (!host && v.decision === "review_required") {
+        const reason = v.reason ? String(v.reason) : "";
+        notify(
+          reason
+            ? "Waiting for host approval: " + reason
+            : "Waiting for host approval.",
+        );
+      } else {
+        setAddedIds((prev) => new Set(prev).add(song.videoId));
+        notify("Added to Playing Next.");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -104,7 +114,15 @@ export function Search({
           placeholder="Search songs, artists or albums"
           maxLength={150}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setQuery(val);
+            if (!val.trim()) {
+              setSearched(false);
+              setSongs([]);
+              setError("");
+            }
+          }}
         />
         <button
           disabled={loading || query.trim().length < 2}
@@ -146,56 +164,78 @@ export function Search({
             transition={{ duration: 0.18 }}
           >
             <Sparkles size={14} className="sparkle-pulse" />
-            <span>Checking occasion suitability…</span>
+            <span>
+              {host || !aiFilter
+                ? "Adding to Playing Next…"
+                : "Checking occasion suitability…"}
+            </span>
           </motion.p>
         )}
       </AnimatePresence>
-      <div className="track-list">
-        {songs.map((s, idx) => (
-          <motion.div
-            key={s.videoId}
-            className="track"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{
-              type: "spring",
-              stiffness: 360,
-              damping: 30,
-              delay: Math.min(idx * 0.03, 0.2),
-            }}
-          >
-            <img src={s.art} alt="" loading="lazy" />
-            <div className="track-text">
-              <strong>{s.title}</strong>
-              <small>{s.artist}</small>
-            </div>
-            <small>{formatTime(s.duration)}</small>
-            <motion.button
-              whileTap={{ scale: 0.88 }}
-              className={
-                "icon-button" + (added === s.videoId ? " added-check" : "")
-              }
-              aria-label={"Add " + s.title}
-              disabled={!!adding}
-              onClick={() => add(s)}
-            >
-              {adding === s.videoId ? (
-                <LoaderCircle size={16} className="spin" />
-              ) : added === s.videoId ? (
-                <motion.span
-                  initial={{ scale: 0.5, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ type: "spring", stiffness: 500, damping: 24 }}
+      {!searched || !query.trim() ? (
+        <Discovery
+          room={room}
+          demo={demo}
+          host={host}
+          act={act}
+          notify={notify}
+          addingId={adding}
+          addedIds={addedIds}
+          onAddSong={add}
+        />
+      ) : (
+        <div className="track-list">
+          {songs.map((s, idx) => {
+            const isAdded = addedIds.has(s.videoId);
+            return (
+              <motion.div
+                key={s.videoId}
+                className="track"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  type: "spring",
+                  stiffness: 360,
+                  damping: 30,
+                  delay: Math.min(idx * 0.03, 0.2),
+                }}
+              >
+                <img src={s.art} alt="" loading="lazy" />
+                <div className="track-text">
+                  <strong>{s.title}</strong>
+                  <small>{s.artist}</small>
+                </div>
+                <small>{formatTime(s.duration)}</small>
+                <motion.button
+                  whileTap={{ scale: 0.88 }}
+                  className={"icon-button" + (isAdded ? " added-check" : "")}
+                  aria-label={"Add " + s.title}
+                  disabled={!!adding}
+                  onClick={() => add(s)}
                 >
-                  <Check size={16} />
-                </motion.span>
-              ) : (
-                <Plus size={16} />
-              )}
-            </motion.button>
-          </motion.div>
-        ))}
-      </div>
+                  {adding === s.videoId ? (
+                    <LoaderCircle size={16} className="spin" />
+                  ) : isAdded ? (
+                    <motion.span
+                      initial={{ scale: 0.5, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      transition={{
+                        type: "spring",
+                        stiffness: 500,
+                        damping: 24,
+                      }}
+                    >
+                      <Check size={16} />
+                    </motion.span>
+                  ) : (
+                    <Plus size={16} />
+                  )}
+                </motion.button>
+              </motion.div>
+            );
+          })}
+        </div>
+      )}
       {rejected && (
         <Dialog
           title="This song doesn’t match the occasion."

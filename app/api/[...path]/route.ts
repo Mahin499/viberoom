@@ -3,7 +3,17 @@ import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { settingsSchema } from "@/lib/model";
 import { database, rpc, lock, ServiceError } from "@/lib/server/db";
-import { command, prepare, recheck, record, snapshot } from "@/lib/server/room";
+import {
+  addPlaylistTracks,
+  command,
+  discoveryPlaylistDetail,
+  discoveryPlaylists,
+  occasionFeed,
+  prepare,
+  recheck,
+  record,
+  snapshot,
+} from "@/lib/server/room";
 import { search, verified } from "@/lib/server/youtube";
 import { assist } from "@/lib/server/groq";
 export const runtime = "nodejs";
@@ -63,13 +73,22 @@ async function handle(req: NextRequest, context: Context) {
     if (
       (read &&
         !roomRead &&
-        !["music/search", "moderation/pending", "moderation/history"].includes(
-          route,
-        )) ||
+        ![
+          "music/search",
+          "music/playlists",
+          "music/playlist",
+          "ai/occasion-recommendations",
+          "moderation/pending",
+          "moderation/history",
+        ].includes(route)) ||
       (!read &&
-        ["music/search", "moderation/pending", "moderation/history"].includes(
-          route,
-        ))
+        [
+          "music/search",
+          "music/playlists",
+          "music/playlist",
+          "moderation/pending",
+          "moderation/history",
+        ].includes(route))
     )
       throw new ServiceError("Unsupported request method.", 405);
     let input: Record<string, unknown> = {};
@@ -88,9 +107,13 @@ async function handle(req: NextRequest, context: Context) {
     }
     const expensive = [
       "music/search",
+      "music/playlists",
+      "music/playlist",
       "music/add",
+      "music/add-playlist",
       "ai/validate-song",
       "ai/recommend",
+      "ai/occasion-recommendations",
       "ai/search-assist",
       "rooms/recheck",
     ].includes(route);
@@ -162,6 +185,31 @@ async function handle(req: NextRequest, context: Context) {
       throw new ServiceError("This room has ended.", 410);
     if (route === "music/search")
       return ok(await search(db, querySchema.parse(input.q)));
+    if (route === "music/playlists") return ok(await discoveryPlaylists(db, room));
+    if (route === "music/playlist")
+      return ok(
+        await discoveryPlaylistDetail(
+          db,
+          room,
+          z.string().trim().min(1).max(80).parse(input.id),
+        ),
+      );
+    if (route === "ai/occasion-recommendations") {
+      const refresh = !read && Boolean(input.refresh);
+      if (refresh) {
+        const allowed = await rpc<boolean>(db, "vr_limit", {
+          k: "occ-refresh:" + room.id,
+          maximum: 4,
+          seconds: 60,
+        });
+        if (!allowed)
+          throw new ServiceError(
+            "Please wait a few seconds before refreshing recommendations again.",
+            429,
+          );
+      }
+      return ok(await occasionFeed(db, room, refresh));
+    }
     if (route === "ai/search-assist")
       return ok(await assist(db, querySchema.parse(input.q)));
     if (["ai/validate-song", "music/add"].includes(route)) {
@@ -187,11 +235,22 @@ async function handle(req: NextRequest, context: Context) {
               .eq("final_decision", "review_required")
               .limit(1)
               .maybeSingle();
-            if (pending.data)
+            if (pending.data) {
+              if (room.role === "host") {
+                await command(db, actor, code, "approve", {
+                  id: pending.data.id,
+                });
+                return {
+                  decision: "approved",
+                  reason: "Host approved pending request.",
+                  evaluation: null,
+                };
+              }
               throw new ServiceError(
                 "This song is already awaiting host approval.",
                 409,
               );
+            }
             const song = await verified(db, id);
             return record(
               db,
@@ -213,6 +272,15 @@ async function handle(req: NextRequest, context: Context) {
           settings: settingsSchema.parse(input.settings),
           version: z.number().int().positive().parse(input.version),
         }),
+      );
+    if (route === "music/add-playlist")
+      return ok(
+        await addPlaylistTracks(
+          db,
+          actor,
+          room,
+          z.string().trim().min(1).max(80).parse(input.playlistId),
+        ),
       );
     if (route === "ai/recommend") return ok(await prepare(db, actor, room));
     if (route === "rooms/recheck") return ok(await recheck(db, actor, room));

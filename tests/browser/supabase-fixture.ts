@@ -22,6 +22,12 @@ async function main() {
       "Kesariya - Brahmāstra | Ranbir Kapoor | Alia Bhatt | Pritam | Arijit Singh | Official_Full_Audio_4K_Remastered_Version_2026",
     artist: "Sony Music India Official Artist Channel - Topic Very Long Name",
   };
+  const liveTrack = {
+    ...demoSongs[4],
+    videoId: "livevideo77",
+    title: "Tum Kya Kiya (Live)",
+    artist: "Arijit Singh Live",
+  };
   const tracks = demoSongs.map((s, i) => ({
     ...s,
     videoId: "testvideo" + String(i).padStart(2, "0"),
@@ -112,7 +118,7 @@ async function main() {
       const path = url.pathname.split("/").pop();
       if (path === "search_cache") {
         const key = url.searchParams.get("id")?.slice(3);
-        const song = [...tracks, longTrack].find(
+        const song = [...tracks, longTrack, liveTrack].find(
           (t) => "video:" + t.videoId === key,
         );
         if (song) return send(200, [{ search_results: song }]);
@@ -120,6 +126,8 @@ async function main() {
           return send(200, [{ search_results: tracks }]);
         if (key === "search:" + digest("longtitle"))
           return send(200, [{ search_results: [longTrack] }]);
+        if (key === "search:" + digest("tum"))
+          return send(200, [{ search_results: [liveTrack] }]);
       }
       if (path === "work_locks" && req.method === "DELETE") {
         const k = url.searchParams.get("id")?.slice(3),

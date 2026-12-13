@@ -28,9 +28,11 @@ import {
   Search as SearchIcon,
   Settings2,
   Share2,
+  ShieldAlert,
   SkipForward,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import { Brand, Dialog, Footer, Appearance, LiveBars } from "./Controls";
 import { Search } from "./Search";
@@ -101,6 +103,94 @@ function Queue({ r, host, run }: { r: Room; host: boolean; run: Action }) {
           <p>The queue is open. Add the first song.</p>
         </div>
       )}
+    </section>
+  );
+}
+function PendingApprovals({
+  r,
+  act,
+  notify,
+}: {
+  r: Room;
+  act: Action;
+  notify: (s: string) => void;
+}) {
+  const [busyId, setBusyId] = useState("");
+  const pending = r.history.filter((h) => h.decision === "review_required");
+  if (!pending.length) return null;
+  return (
+    <section className="panel pending-panel" aria-label="Pending approvals">
+      <div className="title-row">
+        <div className="section-title">
+          <ShieldAlert size={18} className="accent" />
+          <h2>Pending approvals</h2>
+        </div>
+        <span className="simulation">{pending.length} pending</span>
+      </div>
+      <div className="track-list">
+        <AnimatePresence initial={false}>
+          {pending.map((h) => (
+            <motion.div
+              layout
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, x: -12 }}
+              transition={{ type: "spring", damping: 30, stiffness: 360 }}
+              className="pending-item"
+              key={h.id}
+            >
+              <div className="track">
+                <img src={h.song.art} alt="" />
+                <div className="track-text">
+                  <strong>{h.song.title}</strong>
+                  <small>{h.song.artist}</small>
+                </div>
+              </div>
+              <p className="pending-reason">{h.reason}</p>
+              <div className="pending-actions">
+                <motion.button
+                  whileTap={{ scale: 0.95 }}
+                  className="secondary"
+                  disabled={busyId === h.id}
+                  onClick={async () => {
+                    setBusyId(h.id);
+                    try {
+                      await act("moderation/approve", { id: h.id });
+                      notify("Added to Playing Next.");
+                    } catch (e) {
+                      notify((e as Error).message);
+                    } finally {
+                      setBusyId("");
+                    }
+                  }}
+                >
+                  <Check size={14} />
+                  Approve
+                </motion.button>
+                <motion.button
+                  whileTap={{ scale: 0.95 }}
+                  className="secondary"
+                  disabled={busyId === h.id}
+                  onClick={async () => {
+                    setBusyId(h.id);
+                    try {
+                      await act("moderation/reject", { id: h.id });
+                      notify("Request rejected.");
+                    } catch (e) {
+                      notify((e as Error).message);
+                    } finally {
+                      setBusyId("");
+                    }
+                  }}
+                >
+                  <X size={14} />
+                  Reject
+                </motion.button>
+              </div>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
     </section>
   );
 }
@@ -273,8 +363,22 @@ export function RoomView({
     };
   }, [act, demo, host, pendingReview]);
   const prevReviews = useRef<Map<string, boolean>>(new Map());
+  const prevPendingIds = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (!r || host) return;
+    if (!r) return;
+    if (host) {
+      const currentPending = r.history
+        .filter((h) => h.decision === "review_required")
+        .map((h) => h.id);
+      if (
+        prevPendingIds.current !== null &&
+        currentPending.some((id) => !prevPendingIds.current!.has(id))
+      ) {
+        notify("Guest song request waiting for approval.");
+      }
+      prevPendingIds.current = new Set(currentPending);
+      return;
+    }
     const prev = prevReviews.current;
     for (const h of r.history)
       if (h.manual && prev.get(h.id) === false)
@@ -351,11 +455,14 @@ export function RoomView({
             </span>
             {host ? (
               <button
-                className="icon-button"
+                className="icon-button settings-trigger"
                 aria-label="Room settings"
                 onClick={() => setDialog("settings")}
               >
                 <Settings2 size={18} />
+                {r.history.some((h) => h.decision === "review_required") && (
+                  <span className="badge-dot" aria-hidden="true" />
+                )}
               </button>
             ) : (
               <Appearance />
@@ -423,7 +530,13 @@ export function RoomView({
                 demo={demo}
                 notify={notify}
               />
-              <Search code={code} act={act} demo={demo} notify={notify} />
+              <Search
+                room={r}
+                act={act}
+                demo={demo}
+                host={host}
+                notify={notify}
+              />
             </div>
             <aside className="stack">
               <section className="panel sharing">
@@ -470,6 +583,7 @@ export function RoomView({
                 </div>
               </section>
               <SkipVotes r={r} guest={false} run={run} />
+              <PendingApprovals r={r} act={act} notify={notify} />
               <Queue r={r} host run={run} />
             </aside>
           </motion.div>
@@ -567,7 +681,13 @@ export function RoomView({
               )}
               {tab === "Queue" && <Queue r={r} host={false} run={run} />}
               {tab === "Search" && (
-                <Search code={code} act={act} demo={demo} notify={notify} />
+                <Search
+                  room={r}
+                  act={act}
+                  demo={demo}
+                  host={false}
+                  notify={notify}
+                />
               )}
             </motion.div>
             <nav className="bottom-nav" aria-label="Guest navigation">

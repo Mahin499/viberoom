@@ -107,7 +107,7 @@ export const defaults: Settings = {
   mode: "Balanced",
   explicitFilter: true,
   adminOverride: true,
-  hostBypass: false,
+  hostBypass: true,
   preferences: "",
   playlist: "",
 };

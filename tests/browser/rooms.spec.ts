@@ -45,12 +45,26 @@ test("landing, occasion and language pickers, appearance, offline-free demo on d
   await page.getByRole("button", { name: "Close dialog" }).click();
   await page.getByRole("button", { name: "Room settings" }).click();
   await page.getByRole("button", { name: "Reviews", exact: true }).click();
-  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Approve", exact: true })
+    .click();
   await expect(page.getByText("No requests here yet.")).toBeVisible();
   await page.getByRole("button", { name: "Close dialog" }).click();
-  await page.getByRole("button", { name: "Add Explicit Afterparty" }).click();
-  await expect(page.getByRole("dialog")).toContainText("doesn’t match");
-  await page.getByRole("button", { name: "Got it" }).click();
+  await expect(page.getByText("Explore Playlists")).toBeVisible();
+  await expect(page.getByText("✦ Recommended for This Occasion")).toBeVisible();
+  await expect(page.getByText("Based on: House Party")).toBeVisible();
+  await page.getByRole("button", { name: "See All" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Wedding Celebration");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /House Party/ })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("dialog").getByRole("button", { name: "Add playlist" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
   await page.getByRole("button", { name: "Add Golden Hour" }).click();
   await expect(page.locator(".queue")).toContainText("Golden Hour");
   await page.screenshot({
@@ -78,11 +92,18 @@ test("landing, occasion and language pickers, appearance, offline-free demo on d
     .getByRole("navigation")
     .getByRole("button", { name: "Search" })
     .click();
+  await expect(page.getByText("Explore Playlists")).toBeVisible();
+  await expect(page.getByText("✦ Recommended for This Occasion")).toBeVisible();
+  await page.getByRole("button", { name: "Add Explicit Afterparty" }).click();
+  await expect(page.getByRole("dialog")).toContainText("doesn’t match");
+  await page.getByRole("button", { name: "Got it" }).click();
   await page.getByRole("searchbox").fill("Lantern");
   await page.getByRole("button", { name: "Search music" }).click();
   await expect(
     page.getByRole("button", { name: "Add Lantern Waltz" }),
   ).toBeVisible();
+  await page.getByRole("searchbox").fill("");
+  await expect(page.getByText("Explore Playlists")).toBeVisible();
   await expect(page.locator("iframe,audio,video")).toHaveCount(0);
   expect(
     await page.evaluate(
@@ -173,14 +194,14 @@ test("one host and three isolated guest browsers share a database room", async (
     await find(guests[0]);
     await guests[0].getByRole("button", { name: "Add After Hours" }).click();
     await expect(
-      guests[0].getByText("Song approved. Added to queue.", { exact: true }),
+      guests[0].getByText("Added to Playing Next.", { exact: true }),
     ).toBeVisible();
     await expect(host.locator(".player-body h2")).toHaveText("After Hours", {
       timeout: 35000,
     });
     await guests[0].getByRole("button", { name: "Add Pacific Coast" }).click();
     await expect(
-      guests[0].getByText("Song approved. Added to queue.", { exact: true }),
+      guests[0].getByText("Added to Playing Next.", { exact: true }),
     ).toBeVisible();
     await guests[0].getByRole("searchbox").fill("longtitle");
     await guests[0].getByRole("button", { name: "Search music" }).click();
@@ -191,7 +212,7 @@ test("one host and three isolated guest browsers share a database room", async (
     expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(390);
     await longAdd.click();
     await expect(
-      guests[0].getByText("Song approved. Added to queue.", { exact: true }),
+      guests[0].getByText("Added to Playing Next.", { exact: true }),
     ).toBeVisible();
     expect(
       await guests[0].evaluate(
@@ -249,6 +270,47 @@ test("one host and three isolated guest browsers share a database room", async (
     await host.getByRole("button", { name: "Skip", exact: true }).click();
     await expect(host.locator(".player-body h2")).toHaveText("Pacific Coast");
     await expect(iframe).toHaveAttribute("data-instance", instance!);
+    await host.getByRole("button", { name: "Room settings" }).click();
+    await host.getByRole("button", { name: "Moderation", exact: true }).click();
+    await host.getByRole("switch", { name: "AI song filter" }).click();
+    await host.getByRole("button", { name: "Save settings" }).click();
+    await expect(
+      host.getByText("Room settings saved.", { exact: true }),
+    ).toBeVisible();
+    await host.getByRole("searchbox").fill("tum");
+    await host.getByRole("button", { name: "Search music" }).click();
+    await host.getByRole("button", { name: "Add Tum Kya Kiya (Live)" }).click();
+    await expect(
+      host.getByText("Added to Playing Next.", { exact: true }),
+    ).toBeVisible();
+    await expect(host.locator(".queue")).toContainText("Tum Kya Kiya (Live)", {
+      timeout: 35000,
+    });
+    await find(guests[2]);
+    await guests[2].getByRole("button", { name: "Add Velvet Echo" }).click();
+    await expect(guests[2].locator(".status")).toContainText(
+      "Waiting for host approval:",
+    );
+    const pendingCard = host.getByLabel("Pending approvals");
+    const velvetItem = pendingCard.locator(".pending-item", {
+      hasText: "Velvet Echo",
+    });
+    await expect(velvetItem).toBeVisible({ timeout: 35000 });
+    await velvetItem.getByRole("button", { name: "Approve" }).click();
+    await expect(host.locator(".queue")).toContainText("Velvet Echo", {
+      timeout: 35000,
+    });
+    await expect(velvetItem).toHaveCount(0);
+    await expect(
+      guests[2].getByText("Host approval received for Velvet Echo.", {
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 35000 });
+    await host.getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(host.locator(".player-body h2")).toHaveText(
+      "Tum Kya Kiya (Live)",
+      { timeout: 30000 },
+    );
     await host.reload();
     await expect(
       host.getByRole("heading", { name: "Invite guests" }),

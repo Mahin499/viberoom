@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { cached, digest, ServiceError, type DB } from "./db";
 import type { Song } from "../model";
+import type { PlaylistMeta } from "../playlists";
 const snippet = z.object({
   title: z.string(),
   channelTitle: z.string(),
@@ -161,4 +162,125 @@ export function playlist(db: DB, id: string) {
       .parse(list);
     return videos(ids.items.map((v) => v.contentDetails.videoId));
   });
+}
+export type ResolvedPlaylist = {
+  playlist: PlaylistMeta;
+  tracks: Song[];
+};
+export function resolvePlaylist(
+  db: DB,
+  meta: PlaylistMeta,
+  configuredId?: string,
+): Promise<ResolvedPlaylist> {
+  return cached(
+    db,
+    "pl-detail:" + meta.id + ":" + (configuredId || ""),
+    async () => {
+      let youtubePlaylistId = configuredId || meta.youtubePlaylistId || "";
+      let art = meta.art;
+      let description = meta.description;
+      let trackCount = meta.trackCount;
+      let tracks: Song[] = [];
+
+      if (!youtubePlaylistId) {
+        try {
+          const found = await yt("search", {
+            part: "snippet",
+            type: "playlist",
+            maxResults: "3",
+            q: meta.query,
+          });
+          const parsed = z
+            .object({
+              items: z.array(
+                z.object({
+                  id: z.object({ playlistId: z.string() }),
+                  snippet: z.object({
+                    title: z.string(),
+                    description: z.string().optional(),
+                    thumbnails: z
+                      .record(z.string(), z.object({ url: z.url() }))
+                      .optional(),
+                  }),
+                }),
+              ),
+            })
+            .parse(found);
+          const pick = parsed.items[0];
+          if (pick) {
+            youtubePlaylistId = pick.id.playlistId;
+            art =
+              pick.snippet.thumbnails?.high?.url ||
+              pick.snippet.thumbnails?.medium?.url ||
+              pick.snippet.thumbnails?.default?.url ||
+              art;
+            if (pick.snippet.description?.trim())
+              description = pick.snippet.description.trim().slice(0, 220);
+          }
+        } catch {
+          /* Fall back to track search if playlist search is unavailable. */
+        }
+      }
+
+      if (youtubePlaylistId) {
+        try {
+          const plInfo = await yt("playlists", {
+            part: "snippet,contentDetails",
+            id: youtubePlaylistId,
+          });
+          const info = z
+            .object({
+              items: z.array(
+                z.object({
+                  snippet: z.object({
+                    description: z.string().optional(),
+                    thumbnails: z
+                      .record(z.string(), z.object({ url: z.url() }))
+                      .optional(),
+                  }),
+                  contentDetails: z.object({ itemCount: z.number() }).optional(),
+                }),
+              ),
+            })
+            .parse(plInfo).items[0];
+          if (info) {
+            trackCount = info.contentDetails?.itemCount ?? trackCount;
+            art =
+              info.snippet.thumbnails?.high?.url ||
+              info.snippet.thumbnails?.medium?.url ||
+              art;
+            if (info.snippet.description?.trim())
+              description = info.snippet.description.trim().slice(0, 220);
+          }
+          tracks = await playlist(db, youtubePlaylistId);
+        } catch {
+          /* Fall back to song search below when playlist cannot be read. */
+        }
+      }
+
+      if (tracks.length < 4) {
+        const searched = await search(db, meta.query);
+        const seen = new Set(tracks.map((t) => t.videoId));
+        for (const s of searched) {
+          if (!seen.has(s.videoId)) {
+            seen.add(s.videoId);
+            tracks.push(s);
+          }
+        }
+      }
+
+      if (!art.startsWith("http") && tracks[0]?.art) art = tracks[0].art;
+      return {
+        playlist: {
+          ...meta,
+          art,
+          description,
+          trackCount: trackCount || tracks.length,
+          youtubePlaylistId: youtubePlaylistId || undefined,
+        },
+        tracks: tracks.slice(0, 25),
+      };
+    },
+    12,
+  );
 }

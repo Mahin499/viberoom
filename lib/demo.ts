@@ -180,7 +180,7 @@ export function demoAction(
           "This song is already playing, queued, or awaiting review.",
         );
       const decision =
-        !r.settings.aiFilter || (r.role === "host" && r.settings.hostBypass)
+        !r.settings.aiFilter || r.role === "host"
           ? "approved"
           : song === demoSongs[7] && r.settings.explicitFilter
             ? "rejected"

@@ -12,6 +12,7 @@ import {
 import { demoAction, newDemo, demoNext, demoSongs } from "../lib/demo";
 import { rank } from "../lib/server/youtube";
 import { evaluate } from "../lib/server/groq";
+import { playlistCatalog, prioritizePlaylists } from "../lib/playlists";
 import type { DB } from "../lib/server/db";
 const assessment: Evaluation = {
   decision: "approved",
@@ -79,6 +80,17 @@ test("guest source never inherits host bypass, Groq failure routes to review", a
         await evaluate(
           db,
           demoSongs[0],
+          { ...defaults, hostBypass: false },
+          "Host Music",
+        )
+      ).decision,
+      "approved",
+    );
+    assert.equal(
+      (
+        await evaluate(
+          db,
+          demoSongs[0],
           { ...defaults, hostBypass: true },
           "Host Music",
         )
@@ -124,4 +136,20 @@ test("stable queues, simulated requests, manual review and occasion fallback", (
   });
   assert.equal(r.current?.source, "Occasion Playlist");
   assert.equal(r.current?.song.title, "Pacific Coast");
+});
+test("playlist catalog covers all categories and prioritizes room occasion & languages", () => {
+  assert.ok(playlistCatalog.length >= 43);
+  const wedding = prioritizePlaylists({
+    ...defaults,
+    occasion: "Marriage / Wedding",
+    languages: ["Malayalam"],
+  });
+  assert.ok(
+    wedding
+      .slice(0, 5)
+      .some((p) => p.title === "Wedding Celebration" || p.title === "Wedding Romantic Songs"),
+  );
+  assert.ok(
+    wedding.slice(0, 6).some((p) => p.title.startsWith("Malayalam")),
+  );
 });

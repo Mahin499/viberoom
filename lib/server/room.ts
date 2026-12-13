@@ -1,7 +1,18 @@
 import type { Room, Song, Source } from "../model";
-import { rpc, type DB, lock, ServiceError } from "./db";
-import { evaluate, recommend } from "./groq";
-import { search, playlist, verified } from "./youtube";
+import {
+  playlistCatalog,
+  prioritizePlaylists,
+  type PlaylistMeta,
+} from "../playlists";
+import { inHours, rpc, type DB, lock, ServiceError } from "./db";
+import { evaluate, occasionRecommendations, recommend } from "./groq";
+import {
+  search,
+  playlist,
+  resolvePlaylist,
+  verified,
+  type ResolvedPlaylist,
+} from "./youtube";
 export const snapshot = (db: DB, actor: string, code: string) =>
   rpc<Room & { failures: number }>(db, "vr_snapshot", { actor, code });
 export const command = <T = Record<string, unknown>>(
@@ -168,4 +179,239 @@ export async function prepare(db: DB, actor: string, room: Room) {
     },
     90,
   );
+}
+
+export type RecommendedSong = Song & {
+  mood?: string;
+  reason?: string;
+  aiRecommended: boolean;
+};
+
+export type OccasionFeed = {
+  occasion: string;
+  items: RecommendedSong[];
+  degraded: boolean;
+};
+
+export async function discoveryPlaylists(
+  db: DB,
+  room: Room,
+): Promise<PlaylistMeta[]> {
+  const ordered = prioritizePlaylists(room.settings);
+  const keys = ordered.slice(0, 18).map((p) => "pl-detail:" + p.id + ":");
+  const { data } = await db
+    .from("search_cache")
+    .select("id,search_results")
+    .in("id", keys)
+    .gt("expires_at", new Date().toISOString());
+  const cachedMap = new Map<string, ResolvedPlaylist>();
+  for (const row of data || []) {
+    const val = row.search_results as ResolvedPlaylist | undefined;
+    if (val?.playlist?.id) cachedMap.set(val.playlist.id, val);
+  }
+  return ordered.map((p) => cachedMap.get(p.id)?.playlist || p);
+}
+
+export async function discoveryPlaylistDetail(
+  db: DB,
+  room: Room,
+  id: string,
+): Promise<ResolvedPlaylist> {
+  const meta = playlistCatalog.find((p) => p.id === id);
+  if (!meta) throw new ServiceError("Playlist not found.", 404);
+  const { data } = await db
+    .from("occasion_playlists")
+    .select("playlist_id")
+    .eq("occasion", room.settings.occasion)
+    .in("language", room.settings.languages)
+    .limit(1)
+    .maybeSingle();
+  const configured = meta.occasions?.includes(room.settings.occasion)
+    ? data?.playlist_id || undefined
+    : undefined;
+  return resolvePlaylist(db, meta, configured);
+}
+
+function matchRank(song: Song, title: string, artist: string) {
+  const words = (title + " " + artist)
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu);
+  if (!words?.length) return true;
+  const info = (song.title + " " + song.artist).toLowerCase();
+  return (
+    words.filter((w) => info.includes(w)).length >=
+    Math.ceil(words.length * 0.5)
+  );
+}
+
+export async function occasionFeed(
+  db: DB,
+  room: Room,
+  refresh = false,
+): Promise<OccasionFeed> {
+  const occLabel =
+    room.settings.occasion === "Custom Occasion"
+      ? room.settings.customOccasion || "Custom Occasion"
+      : room.settings.occasion;
+  const cacheKey = "occ-feed:" + room.id + ":" + room.version;
+  const avoid = new Set([
+    ...(room.current ? [room.current.song.videoId] : []),
+    ...room.queue.map((i) => i.song.videoId),
+    ...room.recent,
+    ...room.history
+      .filter((h) => h.decision === "rejected")
+      .map((h) => h.song.videoId),
+  ]);
+  const filterItems = (items: RecommendedSong[]) =>
+    items.filter((i) => !avoid.has(i.videoId));
+
+  const readCache = async (ignoreExpiry = false) => {
+    const q = db
+      .from("search_cache")
+      .select("search_results")
+      .eq("id", cacheKey);
+    const { data } = await (ignoreExpiry
+      ? q
+      : q.gt("expires_at", new Date().toISOString())
+    ).maybeSingle();
+    return (data?.search_results as OccasionFeed | undefined) || null;
+  };
+
+  if (!refresh) {
+    const hit = await readCache();
+    if (hit) {
+      const available = filterItems(hit.items);
+      if (available.length >= 4)
+        return { ...hit, occasion: occLabel, items: available };
+    }
+  }
+
+  return lock(
+    db,
+    "occ-lock:" + room.id + ":" + room.version,
+    async () => {
+      const prior = await readCache(true);
+      if (!refresh && prior) {
+        const available = filterItems(prior.items);
+        if (available.length >= 4)
+          return { ...prior, occasion: occLabel, items: available };
+      }
+
+      const excludeTitles = refresh
+        ? (prior?.items || []).map((i) => i.title)
+        : [];
+      const seen = new Set(avoid);
+      const items: RecommendedSong[] = [];
+      let degraded = false;
+
+      try {
+        const res = await occasionRecommendations(room, excludeTitles);
+        const recs = res.recommendations;
+        for (let i = 0; i < recs.length && items.length < 12; i += 4) {
+          const batch = recs.slice(i, i + 4);
+          const resolved = await Promise.allSettled(
+            batch.map(async (r) => ({
+              rec: r,
+              songs: await search(db, r.search_query),
+            })),
+          );
+          for (const entry of resolved) {
+            if (entry.status !== "fulfilled") continue;
+            const { rec, songs } = entry.value;
+            const pick =
+              songs.find(
+                (s) =>
+                  !seen.has(s.videoId) && matchRank(s, rec.title, rec.artist),
+              ) || songs.find((s) => !seen.has(s.videoId));
+            if (!pick) continue;
+            seen.add(pick.videoId);
+            items.push({
+              ...pick,
+              language: rec.language || pick.language,
+              mood: rec.mood,
+              reason: rec.reason,
+              aiRecommended: true,
+            });
+          }
+        }
+      } catch {
+        degraded = true;
+      }
+
+      if (items.length === 0 && prior) {
+        const available = filterItems(prior.items);
+        if (available.length > 0)
+          return { occasion: occLabel, items: available, degraded };
+      }
+
+      if (items.length === 0) {
+        degraded = true;
+        for (const query of fallbackQueries(room)) {
+          try {
+            const songs = await search(db, query);
+            for (const s of songs) {
+              if (!seen.has(s.videoId) && items.length < 10) {
+                seen.add(s.videoId);
+                items.push({
+                  ...s,
+                  reason: "Matched to " + occLabel,
+                  aiRecommended: false,
+                });
+              }
+            }
+          } catch {
+            /* Continue through fallback queries if one search fails. */
+          }
+        }
+      }
+
+      const payload: OccasionFeed = { occasion: occLabel, items, degraded };
+      if (items.length > 0) {
+        await db
+          .from("search_cache")
+          .upsert({
+            id: cacheKey,
+            search_results: payload,
+            created_at: new Date().toISOString(),
+            expires_at: inHours(1),
+          })
+          .then(
+            () => {},
+            () => {},
+          );
+      }
+      return payload;
+    },
+    45,
+  );
+}
+
+export async function addPlaylistTracks(
+  db: DB,
+  actor: string,
+  room: Room,
+  playlistId: string,
+) {
+  const detail = await discoveryPlaylistDetail(db, room, playlistId);
+  const existing = new Set([
+    ...(room.current ? [room.current.song.videoId] : []),
+    ...room.queue.map((i) => i.song.videoId),
+    ...room.history
+      .filter((h) => h.decision === "review_required")
+      .map((h) => h.song.videoId),
+  ]);
+  const candidates = detail.tracks
+    .filter((t) => !existing.has(t.videoId))
+    .slice(0, 10);
+  let added = 0;
+  let skipped = detail.tracks.length - candidates.length;
+  for (const song of candidates) {
+    try {
+      await record(db, actor, room, song, "Host Music");
+      added++;
+    } catch {
+      skipped++;
+    }
+  }
+  return { added, skipped, playlist: detail.playlist };
 }
