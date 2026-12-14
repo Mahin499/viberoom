@@ -1,9 +1,11 @@
 // Instances belong to the authorized host view. Local audio also supports a
 // host-owned blob URL when a licensed file provider is connected.
 export interface PlaybackProvider {
+  kind: "youtube" | "audio";
   load: (id: string, position: number, play: boolean) => void;
   play: () => void;
   pause: () => void;
+  seek?: (seconds: number) => void;
   volume: (value: number) => void;
   time: () => number;
   duration: () => number;
@@ -76,6 +78,7 @@ export async function youtubeProvider(
         onReady: () => {
           ready = true;
           resolve({
+            kind: "youtube",
             load: (id, pos, play) => {
               loaded = id;
               if (play)
@@ -84,6 +87,7 @@ export async function youtubeProvider(
             },
             play: () => player.playVideo(),
             pause: () => player.pauseVideo(),
+            seek: (s) => player.seekTo(Math.max(0, s), true),
             volume: (v) => player.setVolume(v),
             time: () => player.getCurrentTime() || 0,
             duration: () => player.getDuration() || 0,
@@ -125,6 +129,7 @@ export function audioProvider(
   resolveUrl: (id: string) => string,
 ): PlaybackProvider {
   const audio = new Audio();
+  audio.preload = "auto";
   let id = "";
   let offset = 0;
   audio.onloadedmetadata = () => {
@@ -137,6 +142,7 @@ export function audioProvider(
     void audio.play().catch(events.blocked);
   };
   return {
+    kind: "audio",
     load: (value, pos, autoplay) => {
       id = value;
       offset = pos;
@@ -146,6 +152,9 @@ export function audioProvider(
     },
     play,
     pause: () => audio.pause(),
+    seek: (s) => {
+      audio.currentTime = Math.max(0, s);
+    },
     time: () => audio.currentTime,
     duration: () => audio.duration || 0,
     playing: () => !audio.paused,

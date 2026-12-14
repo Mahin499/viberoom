@@ -17,6 +17,14 @@ import {
   youtubeProvider,
   type PlaybackProvider,
 } from "@/lib/player";
+import {
+  clearMediaSession,
+  loadPlaybackPrefs,
+  PREFS_EVENT,
+  syncMediaSession,
+  wakeLockSupported,
+  type PlaybackPrefs,
+} from "@/lib/mediaSession";
 import { formatTime, type Room } from "@/lib/model";
 import type { Action } from "@/hooks/useRoom";
 export function Player({
@@ -43,11 +51,22 @@ export function Player({
     [vol, setVol] = useState(75),
     [retry, setRetry] = useState(0),
     [issue, setIssue] = useState(""),
-    [working, setWorking] = useState(false);
-  const live = useRef({ r, act, notify, owned });
+    [working, setWorking] = useState(false),
+    [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
+  const wasPlayingBeforeHide = useRef(false);
+  const live = useRef({ r, act, notify, owned, prefs });
   useEffect(() => {
-    live.current = { r, act, notify, owned };
-  }, [r, act, notify, owned]);
+    live.current = { r, act, notify, owned, prefs };
+  }, [r, act, notify, owned, prefs]);
+  useEffect(() => {
+    const syncPrefs = () => setPrefs(loadPlaybackPrefs());
+    window.addEventListener(PREFS_EVENT, syncPrefs);
+    window.addEventListener("storage", syncPrefs);
+    return () => {
+      window.removeEventListener(PREFS_EVENT, syncPrefs);
+      window.removeEventListener("storage", syncPrefs);
+    };
+  }, []);
   const advance = useCallback(async (op: string, id?: string) => {
     const { r, act, owned, notify } = live.current;
     if (
@@ -154,20 +173,128 @@ export function Player({
     const t = setInterval(() => {
       const p = provider.current;
       if (!p) return;
-      setElapsed(p.time());
-      setDuration(p.duration() || live.current.r.current?.song.duration || 0);
-      setPlaying(p.playing());
-      if (!demo && ++tick % 12 === 0 && p.playing() && live.current.r.current)
+      const curTime = p.time();
+      const curDur =
+        p.duration() || live.current.r.current?.song.duration || 0;
+      const isPlaying = p.playing();
+      setElapsed(curTime);
+      setDuration(curDur);
+      setPlaying(isPlaying);
+      const { r: curRoom, prefs: curPrefs } = live.current;
+      if (curPrefs.lockScreenControls && curRoom.current) {
+        syncMediaSession({
+          enabled: true,
+          song: curRoom.current.song,
+          album:
+            curRoom.settings.customOccasion || curRoom.settings.occasion,
+          playing: isPlaying,
+          position: curTime,
+          duration: curDur,
+          onPlay: () => provider.current?.play(),
+          onPause: () => provider.current?.pause(),
+          onNext: () => void advance("admin-skip"),
+          onSeek: provider.current?.seek
+            ? (sec) => provider.current?.seek?.(sec)
+            : undefined,
+        });
+      }
+      if (!demo && ++tick % 12 === 0 && isPlaying && curRoom.current)
         void live.current
           .act("playback/sync", {
-            expected: live.current.r.current.id,
+            expected: curRoom.current.id,
             playing: true,
-            position: p.time(),
+            position: curTime,
           })
           .catch(() => {});
     }, 1000);
     return () => clearInterval(t);
-  }, [owned, demo]);
+  }, [owned, demo, advance]);
+  useEffect(() => {
+    if (!owned) {
+      clearMediaSession();
+      return;
+    }
+    const album =
+      r.settings.customOccasion || r.settings.occasion || "VibeRoom";
+    syncMediaSession({
+      enabled: prefs.lockScreenControls,
+      song: track?.song || null,
+      album,
+      playing,
+      position: provider.current?.time() || track?.position || 0,
+      duration: provider.current?.duration() || track?.song.duration || 0,
+      onPlay: () => {
+        if (provider.current && live.current.r.current)
+          provider.current.play();
+      },
+      onPause: () => provider.current?.pause(),
+      onNext: () => void advance("admin-skip"),
+      onSeek: provider.current?.seek
+        ? (sec) => provider.current?.seek?.(sec)
+        : undefined,
+    });
+    return () => {
+      if (!track) clearMediaSession();
+    };
+  }, [
+    owned,
+    prefs.lockScreenControls,
+    track,
+    playing,
+    r.settings.occasion,
+    r.settings.customOccasion,
+    advance,
+  ]);
+  useEffect(() => () => clearMediaSession(), []);
+  useEffect(() => {
+    if (!owned || !prefs.keepScreenAwake || !wakeLockSupported()) return;
+    let active = true;
+    let sentinel: WakeLockSentinel | null = null;
+    async function acquire() {
+      if (!active || document.hidden || sentinel) return;
+      try {
+        sentinel = await navigator.wakeLock.request("screen");
+        sentinel.addEventListener("release", () => {
+          sentinel = null;
+        });
+      } catch {}
+    }
+    const onVis = () => {
+      if (document.visibilityState === "visible") void acquire();
+    };
+    void acquire();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVis);
+      void sentinel?.release().catch(() => {});
+      sentinel = null;
+    };
+  }, [owned, prefs.keepScreenAwake]);
+  useEffect(() => {
+    if (!owned) return;
+    const onVis = () => {
+      const p = provider.current;
+      if (document.hidden) {
+        wasPlayingBeforeHide.current = p?.playing() || false;
+        return;
+      }
+      if (
+        p &&
+        p.kind === "youtube" &&
+        live.current.prefs.backgroundPlayback &&
+        wasPlayingBeforeHide.current &&
+        !p.playing()
+      ) {
+        live.current.notify(
+          "Embedded YouTube playback paused in the background. Keep VibeRoom visible or enable Keep Screen Awake.",
+        );
+      }
+      wasPlayingBeforeHide.current = false;
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [owned]);
   useEffect(() => {
     provider.current?.volume(vol);
   }, [vol, ready]);

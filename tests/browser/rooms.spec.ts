@@ -44,6 +44,16 @@ test("landing, occasion and language pickers, appearance, offline-free demo on d
   await expect(page.getByRole("dialog").locator("svg").last()).toBeVisible();
   await page.getByRole("button", { name: "Close dialog" }).click();
   await page.getByRole("button", { name: "Room settings" }).click();
+  await page.getByRole("button", { name: "Playback", exact: true }).click();
+  await expect(
+    page.getByRole("switch", { name: "Background Playback" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "Lock Screen Controls" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "Keep Screen Awake" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Reviews", exact: true }).click();
   await page
     .getByRole("dialog")

@@ -648,8 +648,16 @@ progress::-moz-progress-bar {
 }
 .setting-row {
   min-height: 46px;
+  padding: 10px 0;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
+}
+.setting-row > div {
+  min-width: 0;
+}
+.setting-row small {
+  font-size: 12px;
+  margin-top: 2px;
 }
 .dialog label {
   margin-top: 10px;

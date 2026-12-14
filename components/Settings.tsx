@@ -5,6 +5,14 @@ import { motion } from "framer-motion";
 import { Check, ChevronRight, Settings2 } from "lucide-react";
 import { Dialog, Toggle, Appearance, Segmented } from "./Controls";
 import { SetupFields } from "./Pickers";
+import {
+  backgroundAudioSupported,
+  loadPlaybackPrefs,
+  mediaSessionSupported,
+  savePlaybackPrefs,
+  wakeLockSupported,
+  type PlaybackPrefs,
+} from "@/lib/mediaSession";
 import { settingsSchema, type Room, type Settings } from "@/lib/model";
 import type { Action } from "@/hooks/useRoom";
 export function SettingsPanel({
@@ -32,7 +40,13 @@ export function SettingsPanel({
     [section, setSection] = useState("Room"),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [filter, setFilter] = useState("Pending");
+    [filter, setFilter] = useState("Pending"),
+    [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
+  const updatePrefs = (patch: Partial<PlaybackPrefs>) => {
+    const next = { ...prefs, ...patch };
+    setPrefs(next);
+    savePlaybackPrefs(next);
+  };
   const original = useRef(r.version);
   const originCode = demo
     ? new URLSearchParams(window.location.search).get("room")
@@ -156,6 +170,54 @@ export function SettingsPanel({
               }
             />
           </label>
+          <div className="setting-row">
+            <div>
+              <span>Background Playback</span>
+              <small>
+                {backgroundAudioSupported()
+                  ? "For HTML5 audio sources. Embedded YouTube follows platform background rules."
+                  : "Not supported in this browser."}
+              </small>
+            </div>
+            <Toggle
+              label="Background Playback"
+              checked={prefs.backgroundPlayback}
+              disabled={!backgroundAudioSupported()}
+              onChange={(v) => updatePrefs({ backgroundPlayback: v })}
+            />
+          </div>
+          <div className="setting-row">
+            <div>
+              <span>Lock Screen Controls</span>
+              <small>
+                {mediaSessionSupported()
+                  ? "Show artwork, Play/Pause and Next Song via Media Session."
+                  : "Media Session API is not supported in this browser."}
+              </small>
+            </div>
+            <Toggle
+              label="Lock Screen Controls"
+              checked={prefs.lockScreenControls}
+              disabled={!mediaSessionSupported()}
+              onChange={(v) => updatePrefs({ lockScreenControls: v })}
+            />
+          </div>
+          <div className="setting-row">
+            <div>
+              <span>Keep Screen Awake</span>
+              <small>
+                {wakeLockSupported()
+                  ? "Prevent screen sleep while the host player is open."
+                  : "Screen Wake Lock is not supported in this browser."}
+              </small>
+            </div>
+            <Toggle
+              label="Keep Screen Awake"
+              checked={prefs.keepScreenAwake}
+              disabled={!wakeLockSupported()}
+              onChange={(v) => updatePrefs({ keepScreenAwake: v })}
+            />
+          </div>
         </>
       )}
       {section === "Moderation" && (

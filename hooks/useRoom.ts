@@ -158,14 +158,30 @@ export function useRoom(code: string, demo: boolean, guest: boolean) {
         }
         void pulse();
         t = setInterval(pulse, 7000);
+        const onForeground = () => {
+          if (active && document.visibilityState === "visible") {
+            void pulse();
+            void refresh().catch(() => {});
+          }
+        };
+        document.addEventListener("visibilitychange", onForeground);
+        window.addEventListener("focus", onForeground);
+        return () => {
+          document.removeEventListener("visibilitychange", onForeground);
+          window.removeEventListener("focus", onForeground);
+        };
       } catch (e) {
         if (active) setError((e as Error).message);
       }
     }
-    void start();
+    let cleanupListeners: (() => void) | undefined;
+    void start().then((fn) => {
+      cleanupListeners = fn;
+    });
     return () => {
       active = false;
       clearInterval(t);
+      cleanupListeners?.();
       if (chan) void supabase().removeChannel(chan);
       if (presence) void supabase().removeChannel(presence);
       if (!guest && leaseExpires.current > Date.now())
@@ -178,7 +194,8 @@ export function useRoom(code: string, demo: boolean, guest: boolean) {
   useEffect(() => {
     if (!owned || demo) return;
     const id = setInterval(() => {
-      if (Date.now() >= leaseExpires.current) setOwned(false);
+      if (!document.hidden && Date.now() >= leaseExpires.current)
+        setOwned(false);
     }, 500);
     return () => clearInterval(id);
   }, [owned, demo]);

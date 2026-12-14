@@ -15,6 +15,10 @@ import { demoAction, newDemo, demoNext, demoSongs } from "../lib/demo";
 import { rank } from "../lib/server/youtube";
 import { evaluate } from "../lib/server/groq";
 import { playlistCatalog, prioritizePlaylists } from "../lib/playlists";
+import {
+  clearMediaSession,
+  syncMediaSession,
+} from "../lib/mediaSession";
 import type { DB } from "../lib/server/db";
 const assessment: Evaluation = {
   decision: "approved",
@@ -196,4 +200,48 @@ test("canonical song identity detects official audio, music video, live, lyric a
     ),
     false,
   );
+});
+test("Media Session syncs metadata, clamped position, and Play/Pause/Next handlers", () => {
+  const handlers = new Map<string, (() => void) | null>();
+  const posCalls: Record<string, number>[] = [];
+  const fakeSession = {
+    metadata: null as unknown,
+    playbackState: "none",
+    setActionHandler(action: string, fn: (() => void) | null) {
+      handlers.set(action, fn);
+    },
+    setPositionState(state: Record<string, number>) {
+      posCalls.push(state);
+    },
+  };
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { mediaSession: fakeSession },
+  });
+  let nextCount = 0;
+  try {
+    syncMediaSession({
+      enabled: true,
+      song: demoSongs[0],
+      album: "House Party",
+      playing: true,
+      position: 45,
+      duration: 32,
+      onPlay: () => {},
+      onPause: () => {},
+      onNext: () => {
+        nextCount++;
+      },
+    });
+    assert.equal(fakeSession.playbackState, "playing");
+    assert.equal(posCalls[0].position, 32);
+    handlers.get("nexttrack")?.();
+    assert.equal(nextCount, 1);
+    clearMediaSession();
+    assert.equal(fakeSession.playbackState, "none");
+    assert.equal(handlers.get("nexttrack"), null);
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, "navigator", origNav);
+  }
 });
