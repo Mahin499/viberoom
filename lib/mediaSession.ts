@@ -1,5 +1,98 @@
 import type { Song } from "./model";
 
+export type PlaybackMode = "youtube" | "audio";
+
+export type HostAudioTrack = {
+  id: string;
+  title: string;
+  artist: string;
+  url: string;
+  duration: number;
+  art: string;
+};
+
+export const AUDIO_TRACKS_EVENT = "viberoom:audio-tracks";
+export const MODE_EVENT = "viberoom:playback-mode";
+const MODE_KEY = "viberoom:playback-mode";
+let hostTracks: HostAudioTrack[] = [];
+
+export function loadPlaybackMode(): PlaybackMode {
+  if (typeof window === "undefined") return "youtube";
+  try {
+    return window.localStorage.getItem(MODE_KEY) === "audio"
+      ? "audio"
+      : "youtube";
+  } catch {
+    return "youtube";
+  }
+}
+
+export function savePlaybackMode(mode: PlaybackMode) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
+    window.dispatchEvent(new Event(MODE_EVENT));
+  } catch {}
+}
+
+export function getHostAudioTracks(): HostAudioTrack[] {
+  return hostTracks;
+}
+
+export function addHostAudioFiles(files: FileList | File[]): HostAudioTrack[] {
+  const added: HostAudioTrack[] = [];
+  for (const file of Array.from(files)) {
+    const clean = file.name.replace(/\.[^.]+$/, "").trim() || "Audio Track";
+    const dash = clean.indexOf(" - ");
+    const artist = dash > 0 ? clean.slice(0, dash).trim() : "Host Audio";
+    const title = dash > 0 ? clean.slice(dash + 3).trim() : clean;
+    const track: HostAudioTrack = {
+      id:
+        "local-" +
+        Date.now().toString(36) +
+        "-" +
+        Math.random().toString(36).slice(2, 7),
+      title,
+      artist,
+      url: URL.createObjectURL(file),
+      duration: 0,
+      art: "/art/turntable.jpg",
+    };
+    added.push(track);
+  }
+  hostTracks = [...hostTracks, ...added];
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AUDIO_TRACKS_EVENT));
+  }
+  return hostTracks;
+}
+
+export function removeHostAudioTrack(id: string): HostAudioTrack[] {
+  const target = hostTracks.find((t) => t.id === id);
+  if (target) {
+    try {
+      URL.revokeObjectURL(target.url);
+    } catch {}
+  }
+  hostTracks = hostTracks.filter((t) => t.id !== id);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AUDIO_TRACKS_EVENT));
+  }
+  return hostTracks;
+}
+
+export function clearHostAudioTracks() {
+  for (const t of hostTracks) {
+    try {
+      URL.revokeObjectURL(t.url);
+    } catch {}
+  }
+  hostTracks = [];
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(AUDIO_TRACKS_EVENT));
+  }
+}
+
 export type PlaybackPrefs = {
   backgroundPlayback: boolean;
   lockScreenControls: boolean;

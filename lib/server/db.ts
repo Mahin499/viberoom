@@ -26,7 +26,15 @@ export async function rpc<T>(
   name: string,
   args: Record<string, unknown>,
 ): Promise<T> {
-  const { data, error } = await db.rpc(name, args);
+  let { data, error } = await db.rpc(name, args);
+  if (
+    error &&
+    !error.code &&
+    /fetch failed|socket|econnreset|network/i.test(error.message)
+  ) {
+    await new Promise((r) => setTimeout(r, 40));
+    ({ data, error } = await db.rpc(name, args));
+  }
   if (error) {
     if (error.code === "23505")
       throw new ServiceError("This item already exists.", 409);
@@ -35,6 +43,7 @@ export async function rpc<T>(
         error.message,
         /permission|controlled|Join this/.test(error.message) ? 403 : 409,
       );
+    console.error("[VibeRoom DB RPC]", name, error.code, error.message);
     throw new ServiceError(
       "The room database is unavailable. Check the connection and migrations.",
       503,

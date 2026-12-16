@@ -38,7 +38,7 @@ import {
 import { Brand, Dialog, Footer, Appearance, LiveBars } from "./Controls";
 import { Search } from "./Search";
 import { SettingsPanel } from "./Settings";
-import { Player } from "./Player";
+import { Player, type AiDjStatus } from "./Player";
 import { useRoom, type Action } from "@/hooks/useRoom";
 import { invite, type Room } from "@/lib/model";
 function Queue({ r, host, run }: { r: Room; host: boolean; run: Action }) {
@@ -195,7 +195,7 @@ function PendingApprovals({
     </section>
   );
 }
-function AiUpNext({ r }: { r: Room }) {
+function AiUpNext({ r, aiStatus }: { r: Room; aiStatus?: AiDjStatus }) {
   if (r.queue.length > 0) return null;
   const failures = (r as Room & { failures?: number }).failures ?? 0;
   return (
@@ -209,7 +209,11 @@ function AiUpNext({ r }: { r: Room }) {
           <h3>✦ AI DJ — Up Next</h3>
         </div>
         {r.preparedNext && (
-          <span className="source-tag">Ready to play next</span>
+          <span className="source-tag">
+            {aiStatus?.phase === "fallback"
+              ? "Fallback ready"
+              : "Ready to play next"}
+          </span>
         )}
       </div>
       {r.preparedNext ? (
@@ -224,7 +228,7 @@ function AiUpNext({ r }: { r: Room }) {
         <p className="hint">
           {failures >= 3
             ? "No automatic track available right now."
-            : "AI DJ is preparing the next song..."}
+            : aiStatus?.message || "AI DJ is preparing the next song..."}
         </p>
       )}
     </section>
@@ -359,6 +363,11 @@ export function RoomView({
   } = useRoom(code, demo, guest);
   const router = useRouter();
   const [dialog, setDialog] = useState(""),
+    [settingsSection, setSettingsSection] = useState("Room"),
+    [aiStatus, setAiStatus] = useState<AiDjStatus>({
+      phase: "idle",
+      message: "",
+    }),
     [tab, setTab] = useState("Now Playing"),
     [notice, setNotice] = useState(""),
     [adaptive, setAdaptiveState] = useState(
@@ -493,7 +502,10 @@ export function RoomView({
               <button
                 className="icon-button settings-trigger"
                 aria-label="Room settings"
-                onClick={() => setDialog("settings")}
+                onClick={() => {
+                  setSettingsSection("Room");
+                  setDialog("settings");
+                }}
               >
                 <Settings2 size={18} />
                 {r.history.some((h) => h.decision === "review_required") && (
@@ -565,6 +577,11 @@ export function RoomView({
                 owned={owned}
                 demo={demo}
                 notify={notify}
+                onAiStatus={setAiStatus}
+                onOpenSettings={(sec) => {
+                  setSettingsSection(sec || "Room");
+                  setDialog("settings");
+                }}
               />
               <Search
                 room={r}
@@ -621,7 +638,7 @@ export function RoomView({
               <SkipVotes r={r} guest={false} run={run} />
               <PendingApprovals r={r} act={act} notify={notify} />
               <Queue r={r} host run={run} />
-              <AiUpNext r={r} />
+              <AiUpNext r={r} aiStatus={aiStatus} />
             </aside>
           </motion.div>
         ) : (
@@ -771,6 +788,9 @@ export function RoomView({
         <SettingsPanel
           r={r}
           demo={demo}
+          connected={connected}
+          aiStatus={aiStatus}
+          initialSection={settingsSection}
           act={act}
           notify={notify}
           close={() => setDialog("")}

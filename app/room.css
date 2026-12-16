@@ -828,3 +828,124 @@ progress::-moz-progress-bar {
     width: calc(100% - 18px);
   }
 }
+
+.audio-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.audio-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  padding: 9px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.audio-picker input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.audio-track-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.audio-track-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--elevated);
+  font-size: 13px;
+}
+
+.audio-track-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.status-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--elevated);
+  border: 1px solid var(--border);
+}
+
+.status-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.status-card-top strong {
+  font-size: 13px;
+}
+
+.status-card small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.status-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: rgba(152, 152, 157, 0.18);
+  color: var(--muted);
+}
+
+.status-pill.connected {
+  background: rgba(48, 209, 88, 0.16);
+  color: #30d158;
+}
+
+.status-pill.loading {
+  background: rgba(255, 159, 10, 0.18);
+  color: #ff9f0a;
+}
+
+.status-pill.error,
+.status-pill.disconnected {
+  background: rgba(255, 69, 58, 0.16);
+  color: #ff453a;
+}
+
+.status-pill.rate-limit-reached {
+  background: rgba(255, 159, 10, 0.22);
+  color: #ff9f0a;
+}
+
+.status-pill.unsupported {
+  background: rgba(152, 152, 157, 0.16);
+  color: var(--muted);
+}

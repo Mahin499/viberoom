@@ -4,25 +4,34 @@ import type { Song } from "../model";
 import type { PlaylistMeta } from "../playlists";
 const snippet = z.object({
   title: z.string(),
-  channelTitle: z.string(),
+  channelTitle: z.string().default("YouTube"),
   description: z.string().optional(),
   defaultAudioLanguage: z.string().optional(),
-  thumbnails: z.record(z.string(), z.object({ url: z.url() })),
+  thumbnails: z
+    .record(z.string(), z.object({ url: z.url() }))
+    .optional()
+    .default({}),
   categoryId: z.string().optional(),
   liveBroadcastContent: z.string().optional(),
 });
 const video = z.object({
   id: z.string(),
   snippet,
-  contentDetails: z.object({
-    duration: z.string(),
-    contentRating: z.record(z.string(), z.string()).optional(),
-  }),
-  status: z.object({
-    embeddable: z.boolean(),
-    privacyStatus: z.string(),
-    uploadStatus: z.string().optional(),
-  }),
+  contentDetails: z
+    .object({
+      duration: z.string().optional().default("PT0S"),
+      contentRating: z.record(z.string(), z.string()).optional(),
+    })
+    .optional()
+    .default({ duration: "PT0S" }),
+  status: z
+    .object({
+      embeddable: z.boolean().optional().default(true),
+      privacyStatus: z.string().optional().default("public"),
+      uploadStatus: z.string().optional(),
+    })
+    .optional()
+    .default({ embeddable: true, privacyStatus: "public" }),
 });
 export async function yt(path: string, params: Record<string, string>) {
   if (!process.env.YOUTUBE_API_KEY)
@@ -44,13 +53,31 @@ export async function yt(path: string, params: Record<string, string>) {
       503,
     );
   }
-  if (!res.ok)
-    throw new ServiceError(
-      res.status === 403
-        ? "YouTube search is unavailable. Check the API key or daily quota."
-        : "YouTube could not complete the request.",
-      503,
-    );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as {
+      error?: { message?: string; errors?: { reason?: string }[] };
+    } | null;
+    const reason = body?.error?.errors?.[0]?.reason || "";
+    console.error("[VibeRoom:YouTube]", path, res.status, reason);
+    if (res.status === 403 && /quota/i.test(reason + (body?.error?.message || "")))
+      throw new ServiceError(
+        "YouTube daily quota exceeded. Check Google Cloud quota.",
+        429,
+      );
+    if (res.status === 403)
+      throw new ServiceError(
+        "YouTube search is unavailable. Check the API key or daily quota.",
+        503,
+      );
+    if (res.status === 400)
+      throw new ServiceError(
+        "YouTube rejected the request. Check the API key or playlist ID.",
+        400,
+      );
+    if (res.status === 404)
+      throw new ServiceError("That playlist or video was not found.", 404);
+    throw new ServiceError("YouTube could not complete the request.", 503);
+  }
   return res.json();
 }
 function seconds(value: string) {
@@ -65,10 +92,16 @@ async function videos(ids: string[]): Promise<Song[]> {
     part: "snippet,contentDetails,status",
     id: ids.join(","),
   });
-  return z
-    .object({ items: z.array(video) })
-    .parse(data)
-    .items.filter(
+  const rawItems = z
+    .object({ items: z.array(z.unknown()).default([]) })
+    .parse(data).items;
+  const parsed: z.infer<typeof video>[] = [];
+  for (const raw of rawItems) {
+    const res = video.safeParse(raw);
+    if (res.success) parsed.push(res.data);
+  }
+  return parsed
+    .filter(
       (v) =>
         v.status.embeddable &&
         v.status.privacyStatus === "public" &&
@@ -83,7 +116,7 @@ async function videos(ids: string[]): Promise<Song[]> {
         v.snippet.thumbnails.high?.url ||
         v.snippet.thumbnails.medium?.url ||
         v.snippet.thumbnails.default?.url ||
-        "",
+        "https://i.ytimg.com/vi/" + v.id + "/hqdefault.jpg",
       duration: seconds(v.contentDetails.duration),
       description: (v.snippet.description || "").slice(0, 1100),
       language: v.snippet.defaultAudioLanguage || "unknown",
@@ -120,7 +153,9 @@ export function search(db: DB, query: string) {
     });
     const ids = z
       .object({
-        items: z.array(z.object({ id: z.object({ videoId: z.string() }) })),
+        items: z
+          .array(z.object({ id: z.object({ videoId: z.string() }) }))
+          .default([]),
       })
       .parse(list)
       .items.map((v) => v.id.videoId);
@@ -146,32 +181,79 @@ export function verified(db: DB, id: string) {
     24,
   );
 }
+export type PlaylistPage = {
+  tracks: Song[];
+  nextPageToken?: string;
+};
+export function playlistPage(
+  db: DB,
+  id: string,
+  pageToken = "",
+): Promise<PlaylistPage> {
+  return cached(
+    db,
+    "playlist-page:" + id + ":" + pageToken,
+    async () => {
+      const params: Record<string, string> = {
+        part: "contentDetails",
+        maxResults: "25",
+        playlistId: id,
+      };
+      if (pageToken) params.pageToken = pageToken;
+      const list = await yt("playlistItems", params);
+      const parsed = z
+        .object({
+          nextPageToken: z.string().optional(),
+          items: z.array(z.unknown()).default([]),
+        })
+        .parse(list);
+      const itemSchema = z.object({
+        contentDetails: z.object({ videoId: z.string() }),
+      });
+      const ids: string[] = [];
+      for (const raw of parsed.items) {
+        const res = itemSchema.safeParse(raw);
+        if (res.success) ids.push(res.data.contentDetails.videoId);
+      }
+      const tracks = await videos(ids);
+      return { tracks, nextPageToken: parsed.nextPageToken };
+    },
+    6,
+  );
+}
 export function playlist(db: DB, id: string) {
   return cached(db, "playlist:" + id, async () => {
-    const list = await yt("playlistItems", {
-      part: "contentDetails",
-      maxResults: "25",
-      playlistId: id,
-    });
-    const ids = z
-      .object({
-        items: z.array(
-          z.object({ contentDetails: z.object({ videoId: z.string() }) }),
-        ),
-      })
-      .parse(list);
-    return videos(ids.items.map((v) => v.contentDetails.videoId));
+    const page = await playlistPage(db, id);
+    return page.tracks;
   });
 }
 export type ResolvedPlaylist = {
   playlist: PlaylistMeta;
   tracks: Song[];
+  nextPageToken?: string;
 };
-export function resolvePlaylist(
+export async function resolvePlaylist(
   db: DB,
   meta: PlaylistMeta,
   configuredId?: string,
+  pageToken = "",
 ): Promise<ResolvedPlaylist> {
+  if (pageToken) {
+    const first = await resolvePlaylist(db, meta, configuredId, "");
+    if (!first.playlist.youtubePlaylistId) {
+      return { playlist: first.playlist, tracks: [] };
+    }
+    const page = await playlistPage(
+      db,
+      first.playlist.youtubePlaylistId,
+      pageToken,
+    );
+    return {
+      playlist: first.playlist,
+      tracks: page.tracks,
+      nextPageToken: page.nextPageToken,
+    };
+  }
   return cached(
     db,
     "pl-detail:" + meta.id + ":" + (configuredId || ""),
@@ -181,80 +263,97 @@ export function resolvePlaylist(
       let description = meta.description;
       let trackCount = meta.trackCount;
       let tracks: Song[] = [];
+      let nextPageToken: string | undefined;
 
-      if (!youtubePlaylistId) {
-        try {
-          const found = await yt("search", {
-            part: "snippet",
-            type: "playlist",
-            maxResults: "3",
-            q: meta.query,
+      const candidateIds: string[] = [];
+      const candidateMeta = new Map<
+        string,
+        { art?: string; description?: string }
+      >();
+
+      if (youtubePlaylistId) {
+        candidateIds.push(youtubePlaylistId);
+      } else {
+        const found = await yt("search", {
+          part: "snippet",
+          type: "playlist",
+          maxResults: "3",
+          q: meta.query,
+        });
+        const rawItems = z
+          .object({ items: z.array(z.unknown()).default([]) })
+          .parse(found).items;
+        const itemSchema = z.object({
+          id: z.object({ playlistId: z.string() }),
+          snippet: z.object({
+            title: z.string(),
+            description: z.string().optional(),
+            thumbnails: z
+              .record(z.string(), z.object({ url: z.url() }))
+              .optional(),
+          }),
+        });
+        for (const raw of rawItems) {
+          const res = itemSchema.safeParse(raw);
+          if (!res.success) continue;
+          const pid = res.data.id.playlistId;
+          candidateIds.push(pid);
+          candidateMeta.set(pid, {
+            art:
+              res.data.snippet.thumbnails?.high?.url ||
+              res.data.snippet.thumbnails?.medium?.url ||
+              res.data.snippet.thumbnails?.default?.url,
+            description: res.data.snippet.description?.trim().slice(0, 220),
           });
-          const parsed = z
-            .object({
-              items: z.array(
-                z.object({
-                  id: z.object({ playlistId: z.string() }),
-                  snippet: z.object({
-                    title: z.string(),
-                    description: z.string().optional(),
-                    thumbnails: z
-                      .record(z.string(), z.object({ url: z.url() }))
-                      .optional(),
-                  }),
-                }),
-              ),
-            })
-            .parse(found);
-          const pick = parsed.items[0];
-          if (pick) {
-            youtubePlaylistId = pick.id.playlistId;
-            art =
-              pick.snippet.thumbnails?.high?.url ||
-              pick.snippet.thumbnails?.medium?.url ||
-              pick.snippet.thumbnails?.default?.url ||
-              art;
-            if (pick.snippet.description?.trim())
-              description = pick.snippet.description.trim().slice(0, 220);
-          }
-        } catch {
-          /* Fall back to track search if playlist search is unavailable. */
         }
       }
 
-      if (youtubePlaylistId) {
+      for (const pid of candidateIds) {
         try {
           const plInfo = await yt("playlists", {
             part: "snippet,contentDetails",
-            id: youtubePlaylistId,
+            id: pid,
           });
           const info = z
             .object({
-              items: z.array(
-                z.object({
-                  snippet: z.object({
-                    description: z.string().optional(),
-                    thumbnails: z
-                      .record(z.string(), z.object({ url: z.url() }))
+              items: z
+                .array(
+                  z.object({
+                    snippet: z.object({
+                      description: z.string().optional(),
+                      thumbnails: z
+                        .record(z.string(), z.object({ url: z.url() }))
+                        .optional(),
+                    }),
+                    contentDetails: z
+                      .object({ itemCount: z.number() })
                       .optional(),
                   }),
-                  contentDetails: z.object({ itemCount: z.number() }).optional(),
-                }),
-              ),
+                )
+                .default([]),
             })
             .parse(plInfo).items[0];
-          if (info) {
-            trackCount = info.contentDetails?.itemCount ?? trackCount;
+          const page = await playlistPage(db, pid);
+          if (page.tracks.length > 0) {
+            youtubePlaylistId = pid;
+            tracks = page.tracks;
+            nextPageToken = page.nextPageToken;
+            const cMeta = candidateMeta.get(pid);
+            trackCount = info?.contentDetails?.itemCount ?? tracks.length;
             art =
-              info.snippet.thumbnails?.high?.url ||
-              info.snippet.thumbnails?.medium?.url ||
+              info?.snippet.thumbnails?.high?.url ||
+              info?.snippet.thumbnails?.medium?.url ||
+              cMeta?.art ||
               art;
-            if (info.snippet.description?.trim())
-              description = info.snippet.description.trim().slice(0, 220);
+            const desc =
+              info?.snippet.description?.trim().slice(0, 220) ||
+              cMeta?.description;
+            if (desc) description = desc;
+            break;
           }
-          tracks = await playlist(db, youtubePlaylistId);
-        } catch {
-          /* Fall back to song search below when playlist cannot be read. */
+        } catch (err) {
+          if (err instanceof ServiceError && [400, 429].includes(err.status))
+            throw err;
         }
       }
 
@@ -269,6 +368,12 @@ export function resolvePlaylist(
         }
       }
 
+      if (!tracks.length)
+        throw new ServiceError(
+          "No embeddable songs were found for this playlist.",
+          404,
+        );
+
       if (!art.startsWith("http") && tracks[0]?.art) art = tracks[0].art;
       return {
         playlist: {
@@ -279,8 +384,58 @@ export function resolvePlaylist(
           youtubePlaylistId: youtubePlaylistId || undefined,
         },
         tracks: tracks.slice(0, 25),
+        nextPageToken,
       };
     },
     12,
   );
+}
+
+export async function checkYouTubeHealth(db: DB): Promise<{
+  status: "Connected" | "Disconnected" | "Error" | "Rate Limit Reached";
+  detail: string;
+}> {
+  if (!process.env.YOUTUBE_API_KEY)
+    return { status: "Error", detail: "YOUTUBE_API_KEY is not configured." };
+  try {
+    const hit = await db
+      .from("search_cache")
+      .select("search_results")
+      .eq("id", "health:youtube")
+      .gt("expires_at", new Date().toISOString())
+      .maybeSingle();
+    if (hit.data?.search_results) {
+      return hit.data.search_results as {
+        status: "Connected" | "Disconnected" | "Error" | "Rate Limit Reached";
+        detail: string;
+      };
+    }
+    await yt("videos", { part: "id", id: "dQw4w9WgXcQ" });
+    const ok = {
+      status: "Connected" as const,
+      detail: "YouTube Data API v3 reachable.",
+    };
+    await db
+      .from("search_cache")
+      .upsert({
+        id: "health:youtube",
+        search_results: ok,
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 180000).toISOString(),
+      })
+      .then(
+        () => {},
+        () => {},
+      );
+    return ok;
+  } catch (err) {
+    if (err instanceof ServiceError) {
+      if (err.status === 429 || /quota/i.test(err.message))
+        return { status: "Rate Limit Reached", detail: err.message };
+      if (err.status === 400 || /key/i.test(err.message))
+        return { status: "Error", detail: err.message };
+      return { status: "Disconnected", detail: err.message };
+    }
+    return { status: "Disconnected", detail: "YouTube API check failed." };
+  }
 }

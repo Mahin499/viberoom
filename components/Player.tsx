@@ -18,27 +18,51 @@ import {
   type PlaybackProvider,
 } from "@/lib/player";
 import {
+  addHostAudioFiles,
+  AUDIO_TRACKS_EVENT,
   clearMediaSession,
+  getHostAudioTracks,
+  loadPlaybackMode,
   loadPlaybackPrefs,
+  MODE_EVENT,
   PREFS_EVENT,
   syncMediaSession,
   wakeLockSupported,
+  type HostAudioTrack,
+  type PlaybackMode,
   type PlaybackPrefs,
 } from "@/lib/mediaSession";
 import { formatTime, type Room } from "@/lib/model";
 import type { Action } from "@/hooks/useRoom";
+
+export type AiDjStatus = {
+  phase:
+    | "idle"
+    | "initializing"
+    | "searching"
+    | "preparing"
+    | "ready"
+    | "fallback"
+    | "error";
+  message: string;
+};
+
 export function Player({
   r,
   act,
   demo,
   owned,
   notify,
+  onAiStatus,
+  onOpenSettings,
 }: {
   r: Room;
   act: Action;
   demo: boolean;
   owned: boolean;
   notify: (s: string) => void;
+  onAiStatus?: (status: AiDjStatus) => void;
+  onOpenSettings?: (section?: string) => void;
 }) {
   const target = useRef<HTMLDivElement>(null),
     provider = useRef<PlaybackProvider | null>(null),
@@ -52,23 +76,69 @@ export function Player({
     [retry, setRetry] = useState(0),
     [issue, setIssue] = useState(""),
     [working, setWorking] = useState(false),
-    [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs());
+    [prefs, setPrefs] = useState<PlaybackPrefs>(() => loadPlaybackPrefs()),
+    [mode, setMode] = useState<PlaybackMode>(() => loadPlaybackMode()),
+    [audioTracks, setAudioTracks] = useState<HostAudioTrack[]>(() =>
+      getHostAudioTracks(),
+    ),
+    [audioIndex, setAudioIndex] = useState(0);
   const wasPlayingBeforeHide = useRef(false);
-  const live = useRef({ r, act, notify, owned, prefs });
+  const activeAudio =
+    !demo && mode === "audio"
+      ? audioTracks[audioIndex % Math.max(1, audioTracks.length)] || null
+      : null;
+  const live = useRef({
+    r,
+    act,
+    notify,
+    owned,
+    prefs,
+    mode,
+    audioTracks,
+    audioIndex,
+    onAiStatus,
+  });
   useEffect(() => {
-    live.current = { r, act, notify, owned, prefs };
-  }, [r, act, notify, owned, prefs]);
+    live.current = {
+      r,
+      act,
+      notify,
+      owned,
+      prefs,
+      mode,
+      audioTracks,
+      audioIndex,
+      onAiStatus,
+    };
+  }, [r, act, notify, owned, prefs, mode, audioTracks, audioIndex, onAiStatus]);
   useEffect(() => {
-    const syncPrefs = () => setPrefs(loadPlaybackPrefs());
+    const syncPrefs = () => {
+      setPrefs(loadPlaybackPrefs());
+      setMode(loadPlaybackMode());
+    };
+    const syncTracks = () => setAudioTracks(getHostAudioTracks());
     window.addEventListener(PREFS_EVENT, syncPrefs);
+    window.addEventListener(MODE_EVENT, syncPrefs);
     window.addEventListener("storage", syncPrefs);
+    window.addEventListener(AUDIO_TRACKS_EVENT, syncTracks);
     return () => {
       window.removeEventListener(PREFS_EVENT, syncPrefs);
+      window.removeEventListener(MODE_EVENT, syncPrefs);
       window.removeEventListener("storage", syncPrefs);
+      window.removeEventListener(AUDIO_TRACKS_EVENT, syncTracks);
     };
   }, []);
+  const reportAi = useCallback((next: AiDjStatus) => {
+    live.current.onAiStatus?.(next);
+  }, []);
   const advance = useCallback(async (op: string, id?: string) => {
-    const { r, act, owned, notify } = live.current;
+    const { r, act, owned, notify, mode, audioTracks } = live.current;
+    if (!demo && mode === "audio") {
+      if (audioTracks.length > 0) {
+        setAudioIndex((i) => (i + 1) % audioTracks.length);
+      }
+      return;
+    }
     if (
       busy.current ||
       !owned ||
@@ -84,7 +154,7 @@ export function Player({
     } finally {
       busy.current = false;
     }
-  }, []);
+  }, [demo]);
   useEffect(() => {
     if (!owned) return;
     const ctrl = new AbortController();
@@ -112,6 +182,11 @@ export function Player({
       state: () => {
         const p = provider.current,
           c = live.current.r.current;
+        if (p && p.kind === "audio" && !demo && live.current.mode === "audio") {
+          setPlaying(p.playing());
+          if (p.playing()) setIssue("");
+          return;
+        }
         if (p && c && loaded.current === c.id) {
           setPlaying(p.playing());
           if (p.playing()) setIssue("");
@@ -129,9 +204,15 @@ export function Player({
       try {
         instance = demo
           ? audioProvider(events, () => "/audio/demo.wav")
-          : await youtubeProvider(target.current!, events, ctrl.signal);
+          : mode === "audio"
+            ? audioProvider(
+                events,
+                (id) =>
+                  live.current.audioTracks.find((t) => t.id === id)?.url || "",
+              )
+            : await youtubeProvider(target.current!, events, ctrl.signal);
         if (ctrl.signal.aborted) {
-          if (demo) instance.destroy();
+          if (demo || mode === "audio") instance.destroy();
           return;
         }
         provider.current = instance;
@@ -152,11 +233,22 @@ export function Player({
       setReady(false);
       setPlaying(false);
     };
-  }, [owned, demo, retry, advance]);
+  }, [owned, demo, mode, retry, advance]);
   const track = r.current;
   useEffect(() => {
     const p = provider.current;
     if (!ready || !p) return;
+    if (!demo && mode === "audio") {
+      if (!activeAudio) {
+        loaded.current = "";
+        p.pause();
+        return;
+      }
+      if (loaded.current === activeAudio.id) return;
+      loaded.current = activeAudio.id;
+      p.load(activeAudio.id, 0, true);
+      return;
+    }
     const c = track;
     if (!c) {
       loaded.current = "";
@@ -166,7 +258,7 @@ export function Player({
     if (loaded.current === c.id) return;
     loaded.current = c.id;
     p.load(c.song.videoId, c.position, c.playing);
-  }, [track, ready]);
+  }, [track, activeAudio, demo, mode, ready]);
   useEffect(() => {
     if (!owned) return;
     let tick = 0;
@@ -180,11 +272,27 @@ export function Player({
       setElapsed(curTime);
       setDuration(curDur);
       setPlaying(isPlaying);
-      const { r: curRoom, prefs: curPrefs } = live.current;
-      if (curPrefs.lockScreenControls && curRoom.current) {
+      const { r: curRoom, prefs: curPrefs, mode: curMode, audioTracks: curAudio, audioIndex: curIdx } =
+        live.current;
+      const curSong =
+        !demo && curMode === "audio"
+          ? (() => {
+              const a = curAudio[curIdx % Math.max(1, curAudio.length)];
+              return a
+                ? {
+                    videoId: a.id,
+                    title: a.title,
+                    artist: a.artist,
+                    art: a.art,
+                    duration: curDur,
+                  }
+                : null;
+            })()
+          : curRoom.current?.song || null;
+      if (curPrefs.lockScreenControls && curSong) {
         syncMediaSession({
           enabled: true,
-          song: curRoom.current.song,
+          song: curSong,
           album:
             curRoom.settings.customOccasion || curRoom.settings.occasion,
           playing: isPlaying,
@@ -198,7 +306,7 @@ export function Player({
             : undefined,
         });
       }
-      if (!demo && ++tick % 12 === 0 && isPlaying && curRoom.current)
+      if (!demo && curMode === "youtube" && ++tick % 12 === 0 && isPlaying && curRoom.current)
         void live.current
           .act("playback/sync", {
             expected: curRoom.current.id,
@@ -210,7 +318,19 @@ export function Player({
     return () => clearInterval(t);
   }, [owned, demo, advance]);
   useEffect(() => {
-    if (!owned) {
+    const mediaSong =
+      !demo && mode === "audio"
+        ? activeAudio
+          ? {
+              videoId: activeAudio.id,
+              title: activeAudio.title,
+              artist: activeAudio.artist,
+              art: activeAudio.art,
+              duration,
+            }
+          : null
+        : track?.song || null;
+    if (!owned || !mediaSong) {
       clearMediaSession();
       return;
     }
@@ -218,13 +338,15 @@ export function Player({
       r.settings.customOccasion || r.settings.occasion || "VibeRoom";
     syncMediaSession({
       enabled: prefs.lockScreenControls,
-      song: track?.song || null,
+      song: mediaSong,
       album,
       playing,
       position: provider.current?.time() || track?.position || 0,
-      duration: provider.current?.duration() || track?.song.duration || 0,
+      duration:
+        provider.current?.duration() ||
+        (!demo && mode === "audio" ? duration : track?.song.duration || 0),
       onPlay: () => {
-        if (provider.current && live.current.r.current)
+        if (provider.current && (live.current.r.current || activeAudio))
           provider.current.play();
       },
       onPause: () => provider.current?.pause(),
@@ -234,20 +356,31 @@ export function Player({
         : undefined,
     });
     return () => {
-      if (!track) clearMediaSession();
+      clearMediaSession();
     };
   }, [
     owned,
+    demo,
+    mode,
+    activeAudio,
     prefs.lockScreenControls,
     track,
     playing,
+    duration,
     r.settings.occasion,
     r.settings.customOccasion,
     advance,
   ]);
   useEffect(() => () => clearMediaSession(), []);
   useEffect(() => {
-    if (!owned || !prefs.keepScreenAwake || !wakeLockSupported()) return;
+    if (
+      !owned ||
+      !prefs.keepScreenAwake ||
+      !playing ||
+      r.status !== "open" ||
+      !wakeLockSupported()
+    )
+      return;
     let active = true;
     let sentinel: WakeLockSentinel | null = null;
     async function acquire() {
@@ -270,7 +403,7 @@ export function Player({
       void sentinel?.release().catch(() => {});
       sentinel = null;
     };
-  }, [owned, prefs.keepScreenAwake]);
+  }, [owned, prefs.keepScreenAwake, playing, r.status]);
   useEffect(() => {
     if (!owned) return;
     const onVis = () => {
@@ -300,26 +433,47 @@ export function Player({
   }, [vol, ready]);
   // Prepare the next track outside the transaction. The DB always chooses user requests first.
   const lastDJ = useRef(0);
+  const initInFlight = useRef(false);
   const activeTrack = r.current?.id;
   const version = r.version;
   const queueCount = r.queue.length;
   const readyCount = (r.preparedNext ? 1 : 0) + (r.bufferCount || 0);
+  const [aiStatus, setAiStatus] = useState<AiDjStatus>({
+    phase: "idle",
+    message: "",
+  });
+  const setStatusAndReport = useCallback(
+    (next: AiDjStatus) => {
+      setAiStatus(next);
+      reportAi(next);
+    },
+    [reportAi],
+  );
   useEffect(() => {
-    if (!owned || demo) return;
+    if (!owned || demo || mode === "audio") return;
     let active = true;
-    let pending = false;
     async function ensure() {
-      if (pending || !active) return;
-      pending = true;
+      if (initInFlight.current || !active) return;
+      initInFlight.current = true;
       try {
         const { r, act } = live.current;
         if (((r as Room & { failures?: number }).failures ?? 0) >= 3) {
           setIssue(
             "Playback stopped after three unavailable videos. Add a song and select Start music.",
           );
+          setStatusAndReport({
+            phase: "error",
+            message: "AI unavailable — using fallback playlist.",
+          });
           return;
         }
         if (!r.current) {
+          if (r.queue.length === 0 && readyCount < 2) {
+            setStatusAndReport({
+              phase: "initializing",
+              message: "Initializing AI DJ...",
+            });
+          }
           await act("playback/start", { expected: null });
         }
         const latest = live.current.r;
@@ -332,21 +486,75 @@ export function Player({
         ) {
           lastDJ.current = Date.now();
           setWorking(true);
-          const result = await act("ai/recommend");
-          if (!live.current.r.current) {
+          setStatusAndReport({
+            phase: "searching",
+            message: "Finding songs for your occasion...",
+          });
+          const result = (await act("ai/recommend")) as {
+            prepared?: number;
+            readyCount?: number;
+            exhausted?: boolean;
+            aiUsed?: boolean;
+            aiError?: string | null;
+          };
+          if (!active) return;
+          const totalReady = Number(
+            result.readyCount ??
+              (live.current.r.preparedNext ? 1 : 0) +
+                (live.current.r.bufferCount || 0),
+          );
+          if (!live.current.r.current && totalReady > 0) {
+            setStatusAndReport({
+              phase: "preparing",
+              message: "Preparing music...",
+            });
             await act("playback/start", { expected: null });
-            if (!result.prepared && !live.current.r.current)
-              setIssue(
-                result.exhausted
-                  ? "No unplayed automatic tracks are available. Add a song manually or adjust occasion settings."
-                  : "No automatic track is ready. Check pending approvals or add a song.",
-              );
           }
+          if (!active) return;
+          const after = live.current.r;
+          const hasPrepared =
+            totalReady > 0 ||
+            Boolean(after.preparedNext) ||
+            (after.bufferCount || 0) > 0 ||
+            Number(result.prepared || 0) > 0;
+          if (result.aiError && hasPrepared) {
+            setStatusAndReport({
+              phase: "fallback",
+              message: "AI unavailable — using fallback playlist.",
+            });
+          } else if (hasPrepared && (result.aiUsed || !after.settings.aiDj)) {
+            setStatusAndReport({
+              phase: "ready",
+              message: "AI DJ Ready.",
+            });
+          } else if (!after.current && !hasPrepared) {
+            setStatusAndReport({
+              phase: "fallback",
+              message: "AI unavailable — using fallback playlist.",
+            });
+            setIssue(
+              result.exhausted
+                ? "No unplayed automatic tracks are available. Add a song manually or adjust occasion settings."
+                : result.aiError ||
+                    "No automatic track is ready. Check pending approvals or add a song.",
+            );
+          }
+        } else if (buffered > 0) {
+          setStatusAndReport({
+            phase: "ready",
+            message: "AI DJ Ready.",
+          });
         }
       } catch (e) {
-        if (active) setIssue((e as Error).message);
+        if (active) {
+          setIssue((e as Error).message);
+          setStatusAndReport({
+            phase: "fallback",
+            message: "AI unavailable — using fallback playlist.",
+          });
+        }
       } finally {
-        pending = false;
+        initInFlight.current = false;
         if (active) setWorking(false);
       }
     }
@@ -356,16 +564,29 @@ export function Player({
       active = false;
       clearInterval(t);
     };
-  }, [owned, demo, activeTrack, version, queueCount, readyCount]);
+  }, [owned, demo, mode, activeTrack, version, queueCount, readyCount, setStatusAndReport]);
   async function play() {
     if (!owned) return;
     if (issue && !ready) {
       setRetry((v) => v + 1);
       return;
     }
+    if (!demo && mode === "audio") {
+      if (!activeAudio) {
+        notify("Select audio files to play in Background Audio Mode.");
+        return;
+      }
+      if (playing) provider.current?.pause();
+      else provider.current?.play();
+      return;
+    }
     if (!r.current) {
       try {
         setWorking(true);
+        setStatusAndReport({
+          phase: "preparing",
+          message: "Preparing music...",
+        });
         if (!r.queue.length && !demo) await act("ai/recommend");
         await act("playback/start", { expected: null });
       } catch (e) {
@@ -378,22 +599,31 @@ export function Player({
     if (playing) provider.current?.pause();
     else provider.current?.play();
   }
+  const displayedSong = !demo && mode === "audio" ? activeAudio : r.current?.song;
+  const displayedSource =
+    !demo && mode === "audio"
+      ? "Background Audio"
+      : r.current
+        ? r.current.source === "AI DJ"
+          ? "✦ AI DJ"
+          : r.current.source
+        : "";
   return (
     <section className="panel player-panel">
       <div
         className="player-stage"
         style={
-          demo || !owned
+          demo || !owned || mode === "audio"
             ? {
                 backgroundImage:
                   "linear-gradient(0deg,#09090bba,transparent),url(" +
-                  (r.current?.song.art || "/art/turntable.jpg") +
+                  (displayedSong?.art || "/art/turntable.jpg") +
                   ")",
               }
             : undefined
         }
       >
-        {!demo && owned ? (
+        {!demo && owned && mode === "youtube" ? (
           <div className="yt-container" ref={target} />
         ) : (
           <motion.span
@@ -415,21 +645,50 @@ export function Player({
           {playing && <LiveBars active />}
         </div>
         <motion.div
-          key={r.current?.id || "idle"}
+          key={(!demo && mode === "audio" ? activeAudio?.id : r.current?.id) || "idle"}
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ type: "spring", stiffness: 320, damping: 28 }}
         >
-          <h2>{r.current?.song.title || "Ready when you are"}</h2>
+          <h2>{displayedSong?.title || "Ready when you are"}</h2>
           <p>
-            {r.current?.song.artist || "Add a song or let the room DJ choose."}
+            {displayedSong?.artist ||
+              (!demo && mode === "audio"
+                ? "Select licensed audio files below for screen-off background playback."
+                : "Add a song or let the room DJ choose.")}
           </p>
-          {r.current && (
-            <span className="source-tag">
-              {r.current.source === "AI DJ" ? "✦ AI DJ" : r.current.source}
-            </span>
+          {displayedSource && (
+            <span className="source-tag">{displayedSource}</span>
           )}
         </motion.div>
+        {!demo && owned && mode === "audio" && (
+          <div className="audio-mode-bar">
+            <label className="secondary audio-picker">
+              Choose Audio Files ({audioTracks.length})
+              <input
+                type="file"
+                accept="audio/*"
+                multiple
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    addHostAudioFiles(e.target.files);
+                    notify("Loaded local audio tracks for background playback.");
+                    e.target.value = "";
+                  }
+                }}
+              />
+            </label>
+            {onOpenSettings && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => onOpenSettings("Playback")}
+              >
+                Playback settings
+              </button>
+            )}
+          </div>
+        )}
         <progress
           value={elapsed}
           max={duration || 1}
@@ -437,7 +696,7 @@ export function Player({
         />
         <div className="time-row">
           <span>{formatTime(elapsed)}</span>
-          <span>−{formatTime(duration - elapsed)}</span>
+          <span>−{formatTime(Math.max(0, duration - elapsed))}</span>
         </div>
         <div className="transport">
           <motion.button
@@ -447,11 +706,12 @@ export function Player({
             onClick={play}
             disabled={
               !owned ||
-              (working && !r.current) ||
-              (!!r.current && !ready && !issue)
+              (mode === "youtube" &&
+                ((working && !r.current) || (!!r.current && !ready && !issue))) ||
+              (mode === "audio" && !demo && !activeAudio)
             }
           >
-            {working && !r.current ? (
+            {working && !r.current && mode === "youtube" ? (
               <LoaderCircle className="spin" size={16} />
             ) : playing ? (
               <Pause size={16} />
@@ -464,7 +724,10 @@ export function Player({
             whileTap={{ scale: 0.95 }}
             className="secondary"
             onClick={() => advance("admin-skip")}
-            disabled={!owned || !r.current}
+            disabled={
+              !owned ||
+              (!demo && mode === "audio" ? audioTracks.length < 2 : !r.current)
+            }
           >
             <SkipForward size={16} />
             Skip
@@ -486,12 +749,23 @@ export function Player({
             Waiting for playback control. Only one host tab plays music.
           </p>
         )}
+        {!demo && mode === "youtube" && prefs.backgroundPlayback && (
+          <p className="hint">
+            YouTube Mode plays in the visible player and may pause when the
+            screen locks. Keep Screen Awake or switch to Background Audio Mode in
+            Playback settings.
+          </p>
+        )}
         {issue && (
           <p className="hint" role="status">
             {issue}
           </p>
         )}
-        {working && <p className="hint">AI DJ is preparing music…</p>}
+        {!issue && aiStatus.message && mode === "youtube" && !demo && (
+          <p className="hint" role="status">
+            {aiStatus.message}
+          </p>
+        )}
       </div>
     </section>
   );

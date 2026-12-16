@@ -143,6 +143,8 @@ async function main() {
       return send(500, { message: "Fixture failed" });
     }
   });
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
   server.listen(3191, "127.0.0.1");
 }
 void main();

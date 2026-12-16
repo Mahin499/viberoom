@@ -1,6 +1,7 @@
 import {
   canonicalTitle,
   isDuplicateSong,
+  type PlayedEntry,
   type Room,
   type Song,
   type Source,
@@ -10,22 +11,130 @@ import {
   prioritizePlaylists,
   type PlaylistMeta,
 } from "../playlists";
-import { inHours, rpc, type DB, lock, ServiceError } from "./db";
+import { cached, digest, inHours, rpc, type DB, lock, ServiceError } from "./db";
 import {
+  checkGroqHealth,
   evaluate,
   identifyCanonical,
   occasionRecommendations,
   recommend,
+  type ServiceHealth,
 } from "./groq";
 import {
+  checkYouTubeHealth,
   search,
   playlist,
   resolvePlaylist,
   verified,
   type ResolvedPlaylist,
 } from "./youtube";
-export const snapshot = (db: DB, actor: string, code: string) =>
-  rpc<Room & { failures: number }>(db, "vr_snapshot", { actor, code });
+
+type FallbackEntry = {
+  song: Song;
+  source: Source;
+  reason: string;
+  canonicalKey: string;
+};
+
+const bufCacheKey = (roomId: string, version: number) =>
+  "djbuf:" + roomId + ":" + version;
+const histCacheKey = (roomId: string) => "djhist:" + roomId;
+
+async function readFallbackCache(db: DB, roomId: string, version: number) {
+  const { data } = await db
+    .from("search_cache")
+    .select("search_results")
+    .eq("id", bufCacheKey(roomId, version))
+    .gt("expires_at", new Date().toISOString())
+    .maybeSingle();
+  return (data?.search_results as FallbackEntry[] | undefined) || [];
+}
+
+async function writeFallbackCache(
+  db: DB,
+  roomId: string,
+  version: number,
+  entries: FallbackEntry[],
+) {
+  await db
+    .from("search_cache")
+    .upsert({
+      id: bufCacheKey(roomId, version),
+      search_results: entries,
+      created_at: new Date().toISOString(),
+      expires_at: inHours(6),
+    })
+    .then(
+      () => {},
+      () => {},
+    );
+}
+
+async function readSessionHistory(db: DB, roomId: string): Promise<PlayedEntry[]> {
+  const { data } = await db
+    .from("search_cache")
+    .select("search_results")
+    .eq("id", histCacheKey(roomId))
+    .maybeSingle();
+  return (data?.search_results as PlayedEntry[] | undefined) || [];
+}
+
+export async function appendSessionHistory(
+  db: DB,
+  roomId: string,
+  song: Song,
+  source: Source = "AI DJ",
+  result: PlayedEntry["result"] = "playing",
+) {
+  const existing = await readSessionHistory(db, roomId);
+  const next: PlayedEntry[] = [
+    {
+      videoId: song.videoId,
+      title: song.title,
+      artist: song.artist,
+      canonicalKey: canonicalTitle(song.title, song.artist),
+      source,
+      result,
+      playedAt: new Date().toISOString(),
+    },
+    ...existing,
+  ].slice(0, 200);
+  await db
+    .from("search_cache")
+    .upsert({
+      id: histCacheKey(roomId),
+      search_results: next,
+      created_at: new Date().toISOString(),
+      expires_at: inHours(24),
+    })
+    .then(
+      () => {},
+      () => {},
+    );
+}
+
+export async function snapshot(db: DB, actor: string, code: string) {
+  const room = await rpc<
+    Room & { failures: number; schemaV3Ready?: boolean }
+  >(db, "vr_snapshot", { actor, code });
+  const hasV3 =
+    typeof room.bufferCount === "number" && room.playedHistory !== undefined;
+  if (hasV3) return { ...room, schemaV3Ready: true };
+  const [cachedBuf, cachedHist] = await Promise.all([
+    readFallbackCache(db, room.id, room.version),
+    readSessionHistory(db, room.id),
+  ]);
+  const [first, ...rest] = cachedBuf;
+  return {
+    ...room,
+    schemaV3Ready: false,
+    preparedNext: first
+      ? { song: first.song, source: first.source, reason: first.reason }
+      : null,
+    bufferCount: rest.length,
+    playedHistory: cachedHist,
+  };
+}
 export const command = <T = Record<string, unknown>>(
   db: DB,
   actor: string,
@@ -139,24 +248,63 @@ function fallbackQueries(room: Room) {
     ];
   return fallbackGroups[category] || fallbackGroups.Lifestyle;
 }
-export async function prepare(db: DB, actor: string, room: Room) {
+export async function prepare(
+  db: DB,
+  actor: string,
+  room: Room & { schemaV3Ready?: boolean },
+) {
   return lock(
     db,
     "dj:" + room.id,
     async () => {
-      const existing = await db
-        .from("ai_fallback_buffer")
-        .select("video_id,song")
-        .eq("room_id", room.id)
-        .eq("settings_version", room.version)
-        .eq("status", "ready");
-      const existingRows = (existing.data || []) as {
-        video_id: string;
-        song?: Song;
-      }[];
-      const readyCount =
-        existingRows.length + (room.preparedNext ? 1 : 0);
-      if (readyCount >= 5) return { prepared: 0, exhausted: false };
+      let existingRows: { video_id: string; song?: Song }[] = [];
+      let v3Available = room.schemaV3Ready !== false;
+      if (v3Available) {
+        const existing = await db
+          .from("ai_fallback_buffer")
+          .select("video_id,song")
+          .eq("room_id", room.id)
+          .eq("settings_version", room.version)
+          .eq("status", "ready");
+        if (existing.error) {
+          v3Available = false;
+        } else {
+          existingRows = (existing.data || []) as {
+            video_id: string;
+            song?: Song;
+          }[];
+        }
+      }
+      const cacheBuf = !v3Available
+        ? await readFallbackCache(db, room.id, room.version)
+        : [];
+      if (!v3Available) {
+        existingRows = cacheBuf.map((b) => ({
+          video_id: b.song.videoId,
+          song: b.song,
+        }));
+      }
+      const readyCount = v3Available
+        ? existingRows.length + (room.preparedNext ? 1 : 0)
+        : cacheBuf.length;
+      if (readyCount >= 5) {
+        return {
+          prepared: 0,
+          exhausted: false,
+          readyCount,
+          aiUsed: room.settings.aiDj,
+          aiError: null as string | null,
+          schemaV3Ready: v3Available,
+        };
+      }
+
+      const fallbackHist = !v3Available
+        ? await readSessionHistory(db, room.id)
+        : [];
+      const historyList =
+        room.playedHistory && room.playedHistory.length > 0
+          ? room.playedHistory
+          : fallbackHist;
 
       const target = 5 - readyCount;
       const avoidIds = new Set<string>([
@@ -194,7 +342,7 @@ export async function prepare(db: DB, actor: string, room: Room) {
             title: q.song.title,
             artist: q.song.artist,
           })),
-          ...(room.playedHistory || []).map((h) => ({
+          ...historyList.map((h) => ({
             videoId: h.videoId,
             title: h.title,
             artist: h.artist,
@@ -213,6 +361,10 @@ export async function prepare(db: DB, actor: string, room: Room) {
             })),
         ].filter((s) => !!s.title);
 
+      let aiUsed = false;
+      let aiError: string | null = null;
+      let groqRateLimited = false;
+
       const isExcluded = async (song: Song) => {
         if (avoidIds.has(song.videoId)) return true;
         if (avoidSongs.some((a) => isDuplicateSong(song, a))) return true;
@@ -220,7 +372,7 @@ export async function prepare(db: DB, actor: string, room: Room) {
           /[|/\\]|\b(cover|mashup|lyrics?|live at|unplugged|reverb|slowed)\b/i.test(
             song.title,
           ) || !song.artist;
-        if (ambiguous) {
+        if (ambiguous && avoidSongs.length > 0 && !groqRateLimited) {
           const canon = await identifyCanonical(db, song);
           if (
             avoidSongs.some((a) =>
@@ -239,12 +391,7 @@ export async function prepare(db: DB, actor: string, room: Room) {
         return false;
       };
 
-      const items: {
-        song: Song;
-        source: Source;
-        reason: string;
-        canonicalKey: string;
-      }[] = [];
+      const items: FallbackEntry[] = [];
       async function accept(songs: Song[], source: Source, reason = "") {
         for (const song of songs) {
           if (items.length >= target) break;
@@ -255,6 +402,18 @@ export async function prepare(db: DB, actor: string, room: Room) {
             title: song.title,
             artist: song.artist,
           });
+          if (groqRateLimited && source === "Occasion Playlist") {
+            items.push({
+              song,
+              source,
+              reason:
+                reason ||
+                "Curated fallback for " +
+                  (room.settings.customOccasion || room.settings.occasion),
+              canonicalKey: canonicalTitle(song.title, song.artist),
+            });
+            return true;
+          }
           const v = await evaluate(db, song, room.settings, source);
           if (v.decision === "approved") {
             items.push({
@@ -265,23 +424,48 @@ export async function prepare(db: DB, actor: string, room: Room) {
             });
             return true;
           }
+          if (
+            v.evaluation === null &&
+            /rate limit|not configured/i.test(v.reason)
+          ) {
+            groqRateLimited = true;
+            aiError ||= v.reason;
+            if (source === "Occasion Playlist") {
+              items.push({
+                song,
+                source,
+                reason:
+                  reason ||
+                  "Curated fallback for " +
+                    (room.settings.customOccasion || room.settings.occasion),
+                canonicalKey: canonicalTitle(song.title, song.artist),
+              });
+              return true;
+            }
+            break;
+          }
         }
         return false;
       }
 
       if (room.settings.aiDj) {
         for (const varietyHint of [false, true]) {
-          if (items.length > 0 || (varietyHint && items.length >= target))
+          if (
+            groqRateLimited ||
+            items.length > 0 ||
+            (varietyHint && items.length >= target)
+          )
             break;
           try {
             const suggestions = await recommend(
               db,
-              room,
+              { ...room, playedHistory: historyList },
               avoidSongs,
               varietyHint,
             );
+            aiUsed = true;
             for (const r of suggestions) {
-              if (items.length >= target) break;
+              if (items.length >= target || groqRateLimited) break;
               if (
                 avoidSongs.some((a) =>
                   isDuplicateSong({ title: r.title, artist: r.artist }, a),
@@ -306,7 +490,13 @@ export async function prepare(db: DB, actor: string, room: Room) {
                   (room.settings.customOccasion || room.settings.occasion),
               );
             }
-          } catch {
+          } catch (err) {
+            aiError =
+              err instanceof Error ? err.message : "Groq AI is unavailable.";
+            if (/rate limit|not configured/i.test(aiError)) {
+              groqRateLimited = true;
+            }
+            console.error("[VibeRoom Prepare] Groq recommendation failed:", aiError);
             break;
           }
         }
@@ -325,10 +515,17 @@ export async function prepare(db: DB, actor: string, room: Room) {
           playlistId = data?.playlist_id || "";
         }
         if (playlistId) {
-          const plSongs = await playlist(db, playlistId);
-          while (items.length < target) {
-            const added = await accept(plSongs, "Occasion Playlist");
-            if (!added) break;
+          try {
+            const plSongs = await playlist(db, playlistId);
+            while (items.length < target) {
+              const added = await accept(plSongs, "Occasion Playlist");
+              if (!added) break;
+            }
+          } catch (err) {
+            console.error(
+              "[VibeRoom Prepare] Fallback playlist error:",
+              err instanceof Error ? err.message : "Unknown playlist error",
+            );
           }
         }
         if (items.length < target) {
@@ -348,18 +545,74 @@ export async function prepare(db: DB, actor: string, room: Room) {
       }
 
       if (items.length > 0) {
-        await command(db, actor, room.code, "buffer", {
-          version: room.version,
-          items,
-        });
+        if (v3Available) {
+          try {
+            await command(db, actor, room.code, "buffer", {
+              version: room.version,
+              items,
+            });
+          } catch (err) {
+            if (
+              err instanceof ServiceError &&
+              /Unknown room action/i.test(err.message)
+            ) {
+              v3Available = false;
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (!v3Available) {
+          await writeFallbackCache(db, room.id, room.version, [
+            ...cacheBuf,
+            ...items,
+          ]);
+        }
       }
+      const totalReady = readyCount + items.length;
       return {
         prepared: items.length,
+        readyCount: totalReady,
         exhausted: items.length === 0 && readyCount === 0,
+        aiUsed,
+        aiError,
+        schemaV3Ready: v3Available,
       };
     },
     90,
   );
+}
+
+export async function promoteCachedFallback(
+  db: DB,
+  actor: string,
+  room: Room,
+  controller: string,
+) {
+  const buf = await readFallbackCache(db, room.id, room.version);
+  if (buf.length === 0) return false;
+  const [nextItem, ...rest] = buf;
+  await writeFallbackCache(db, room.id, room.version, rest);
+  await appendSessionHistory(
+    db,
+    room.id,
+    nextItem.song,
+    nextItem.source,
+    "playing",
+  );
+  await command(db, actor, room.code, "record", {
+    decision: "approved",
+    reason: nextItem.reason || "Prepared AI DJ track.",
+    evaluation: null,
+    version: room.version,
+    song: nextItem.song,
+    source: nextItem.source,
+  });
+  await command(db, actor, room.code, "start", {
+    controller,
+    expected: null,
+  });
+  return true;
 }
 
 export type RecommendedSong = Song & {
@@ -372,6 +625,7 @@ export type OccasionFeed = {
   occasion: string;
   items: RecommendedSong[];
   degraded: boolean;
+  error?: string;
 };
 
 export async function discoveryPlaylists(
@@ -397,6 +651,7 @@ export async function discoveryPlaylistDetail(
   db: DB,
   room: Room,
   id: string,
+  pageToken?: string,
 ): Promise<ResolvedPlaylist> {
   const meta = playlistCatalog.find((p) => p.id === id);
   if (!meta) throw new ServiceError("Playlist not found.", 404);
@@ -410,7 +665,64 @@ export async function discoveryPlaylistDetail(
   const configured = meta.occasions?.includes(room.settings.occasion)
     ? data?.playlist_id || undefined
     : undefined;
-  return resolvePlaylist(db, meta, configured);
+  return resolvePlaylist(db, meta, configured, pageToken);
+}
+
+export async function systemStatus(
+  db: DB,
+  room: Room & { schemaV3Ready?: boolean },
+) {
+  const [groq, youtube, dbProbe, bufProbe] = await Promise.all([
+    checkGroqHealth(db),
+    checkYouTubeHealth(db),
+    db.from("rooms").select("id").eq("id", room.id).maybeSingle(),
+    db
+      .from("ai_fallback_buffer")
+      .select("id")
+      .eq("room_id", room.id)
+      .limit(1),
+  ]);
+  const dbHealth: ServiceHealth = dbProbe.error
+    ? { status: "error", detail: dbProbe.error.message }
+    : { status: "connected", detail: "PostgreSQL active" };
+  const ytNorm: ServiceHealth = !process.env.YOUTUBE_API_KEY
+    ? { status: "disconnected", detail: "YOUTUBE_API_KEY is missing." }
+    : {
+        status:
+          youtube.status === "Connected"
+            ? "connected"
+            : youtube.status === "Rate Limit Reached"
+              ? "rate_limited"
+              : youtube.status === "Disconnected"
+                ? "disconnected"
+                : "error",
+        detail: youtube.detail,
+      };
+  const schemaV3Ready = !bufProbe.error && room.schemaV3Ready !== false;
+  return {
+    checkedAt: new Date().toISOString(),
+    services: {
+      groq,
+      youtube: ytNorm,
+      database: dbHealth,
+      playlists:
+        ytNorm.status === "connected"
+          ? {
+              status: "connected" as const,
+              detail: `${playlistCatalog.length} curated categories ready`,
+            }
+          : ytNorm,
+    },
+    aiDj: {
+      enabled: room.settings.aiDj,
+      initialized: Boolean(
+        room.current || room.preparedNext || (room.bufferCount ?? 0) > 0,
+      ),
+      preparedNext: room.preparedNext?.song || null,
+      bufferCount: room.bufferCount ?? 0,
+      schemaV3Ready,
+    },
+  };
 }
 
 function matchRank(song: Song, title: string, artist: string) {
@@ -484,6 +796,7 @@ export async function occasionFeed(
       const seen = new Set(avoid);
       const items: RecommendedSong[] = [];
       let degraded = false;
+      let aiError: string | undefined;
 
       try {
         const res = await occasionRecommendations(room, excludeTitles);
@@ -515,14 +828,21 @@ export async function occasionFeed(
             });
           }
         }
-      } catch {
+      } catch (err) {
         degraded = true;
+        aiError =
+          err instanceof Error ? err.message : "AI DJ unavailable.";
       }
 
       if (items.length === 0 && prior) {
         const available = filterItems(prior.items);
         if (available.length > 0)
-          return { occasion: occLabel, items: available, degraded };
+          return {
+            occasion: occLabel,
+            items: available,
+            degraded,
+            error: aiError,
+          };
       }
 
       if (items.length === 0) {
@@ -546,7 +866,12 @@ export async function occasionFeed(
         }
       }
 
-      const payload: OccasionFeed = { occasion: occLabel, items, degraded };
+      const payload: OccasionFeed = {
+        occasion: occLabel,
+        items,
+        degraded,
+        ...(aiError ? { error: aiError } : {}),
+      };
       if (items.length > 0) {
         await db
           .from("search_cache")

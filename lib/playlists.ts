@@ -201,6 +201,15 @@ export const playlistCatalog: PlaylistMeta[] = [
 
   // Occasion-based playlists
   {
+    id: "party-hits",
+    title: "Party Hits",
+    category: "Occasion",
+    description: "Crowd-pleasing party anthems and floor-fillers.",
+    art: "/art/social.jpg",
+    query: "Party hits dance songs official audio",
+    occasions: ["House Party", "DJ Party", "Dance Party", "Birthday Party", "Freshers Party"],
+  },
+  {
     id: "wedding-celebration",
     title: "Wedding Celebration",
     category: "Occasion",

@@ -5,14 +5,17 @@ import { settingsSchema } from "@/lib/model";
 import { database, rpc, lock, ServiceError } from "@/lib/server/db";
 import {
   addPlaylistTracks,
+  appendSessionHistory,
   command,
   discoveryPlaylistDetail,
   discoveryPlaylists,
   occasionFeed,
   prepare,
+  promoteCachedFallback,
   recheck,
   record,
   snapshot,
+  systemStatus,
 } from "@/lib/server/room";
 import { search, verified } from "@/lib/server/youtube";
 import { assist } from "@/lib/server/groq";
@@ -59,9 +62,31 @@ async function handle(req: NextRequest, context: Context) {
       .get("authorization")
       ?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) throw new ServiceError("Sign in to your room.", 401);
-    const db = database(),
-      { data, error } = await db.auth.getUser(token);
-    if (error || !data.user)
+    const db = database();
+    let { data, error } = await db.auth.getUser(token);
+    if (
+      error &&
+      /fetch failed|socket|econnreset|network|retryable/i.test(
+        error.message + " " + error.name,
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 40));
+      ({ data, error } = await db.auth.getUser(token));
+    }
+    if (error && !data.user) {
+      if (
+        /fetch failed|socket|econnreset|network|retryable/i.test(
+          error.message + " " + error.name,
+        )
+      ) {
+        throw new ServiceError(
+          "Authentication service is temporarily unreachable.",
+          503,
+        );
+      }
+      throw new ServiceError("Your session expired. Rejoin the room.", 401);
+    }
+    if (!data.user)
       throw new ServiceError("Your session expired. Rejoin the room.", 401);
     const actor = data.user.id;
     const read = req.method === "GET";
@@ -80,6 +105,7 @@ async function handle(req: NextRequest, context: Context) {
           "ai/occasion-recommendations",
           "moderation/pending",
           "moderation/history",
+          "system/status",
         ].includes(route)) ||
       (!read &&
         [
@@ -88,6 +114,7 @@ async function handle(req: NextRequest, context: Context) {
           "music/playlist",
           "moderation/pending",
           "moderation/history",
+          "system/status",
         ].includes(route))
     )
       throw new ServiceError("Unsupported request method.", 405);
@@ -107,7 +134,6 @@ async function handle(req: NextRequest, context: Context) {
     }
     const expensive = [
       "music/search",
-      "music/playlists",
       "music/playlist",
       "music/add",
       "music/add-playlist",
@@ -179,19 +205,53 @@ async function handle(req: NextRequest, context: Context) {
         p.playing = z.boolean().parse(input.playing);
       }
       const result = await command(db, actor, code, op, p);
-      if (["start", "next", "admin-skip", "ended", "error"].includes(op)) {
+      if (["start", "next", "admin-skip", "ended", "error", "skip"].includes(op)) {
         const after = await snapshot(db, actor, code);
-        if (!after.current && after.failures < 3) {
+        if (after.schemaV3Ready === false && after.current) {
+          await appendSessionHistory(
+            db,
+            after.id,
+            after.current.song,
+            after.current.source,
+            "playing",
+          );
+        }
+        if (
+          !after.current &&
+          after.failures < 3 &&
+          ["start", "next", "admin-skip", "ended", "error"].includes(op)
+        ) {
           try {
-            const prep = await prepare(db, actor, after);
-            if (prep.prepared > 0 || after.queue.length > 0) {
-              await command(db, actor, code, "start", {
-                controller: p.controller,
-                expected: null,
-              });
+            let started = false;
+            if (after.schemaV3Ready === false) {
+              started = await promoteCachedFallback(
+                db,
+                actor,
+                after,
+                String(p.controller),
+              );
             }
-          } catch {
-            /* Surface current room state if fallback preparation fails. */
+            if (!started) {
+              const prep = await prepare(db, actor, after);
+              if (prep.schemaV3Ready === false) {
+                await promoteCachedFallback(
+                  db,
+                  actor,
+                  after,
+                  String(p.controller),
+                );
+              } else if (prep.prepared > 0 || after.queue.length > 0) {
+                await command(db, actor, code, "start", {
+                  controller: p.controller,
+                  expected: null,
+                });
+              }
+            }
+          } catch (err) {
+            console.error(
+              "[VibeRoom Playback] Advance fallback failed:",
+              err instanceof Error ? err.message : "Unknown error",
+            );
           }
         }
       }
@@ -209,6 +269,7 @@ async function handle(req: NextRequest, context: Context) {
           db,
           room,
           z.string().trim().min(1).max(80).parse(input.id),
+          z.string().trim().min(1).max(160).optional().parse(input.pageToken),
         ),
       );
     if (route === "ai/occasion-recommendations") {
@@ -307,6 +368,7 @@ async function handle(req: NextRequest, context: Context) {
           (m) => route.endsWith("history") || m.decision === "review_required",
         ),
       );
+    if (route === "system/status") return ok(await systemStatus(db, room));
     throw new ServiceError("Unknown room action.", 404);
   } catch (error) {
     const status =

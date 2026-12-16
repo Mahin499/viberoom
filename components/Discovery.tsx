@@ -33,11 +33,13 @@ type OccasionFeed = {
   occasion: string;
   items: RecommendedSong[];
   degraded?: boolean;
+  error?: string;
 };
 
 type PlaylistDetail = {
   playlist: PlaylistMeta;
   tracks: Song[];
+  nextPageToken?: string;
 };
 
 export function Discovery({
@@ -69,6 +71,7 @@ export function Discovery({
   );
   const [detail, setDetail] = useState<PlaylistDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -211,6 +214,39 @@ export function Discovery({
       setDetailError((e as Error).message);
     } finally {
       setDetailLoading(false);
+    }
+  }
+
+  async function loadMorePlaylistTracks() {
+    if (!activePlaylist || !detail?.nextPageToken || pageLoading || demo)
+      return;
+    setPageLoading(true);
+    setDetailError("");
+    try {
+      const res = await api<PlaylistDetail>(
+        "music/playlist?" +
+          new URLSearchParams({
+            code: room.code,
+            id: activePlaylist.id,
+            pageToken: detail.nextPageToken,
+          }),
+      );
+      setDetail((prev) => {
+        if (!prev) return res;
+        const existing = new Set(prev.tracks.map((t) => t.videoId));
+        return {
+          playlist: res.playlist,
+          tracks: [
+            ...prev.tracks,
+            ...res.tracks.filter((t) => !existing.has(t.videoId)),
+          ],
+          nextPageToken: res.nextPageToken,
+        };
+      });
+    } catch (e) {
+      setDetailError((e as Error).message);
+    } finally {
+      setPageLoading(false);
     }
   }
 
@@ -369,6 +405,11 @@ export function Discovery({
         {feedError && !visibleRecommendations.length && (
           <p className="error" role="alert">
             {feedError}
+          </p>
+        )}
+        {activeFeed?.degraded && activeFeed.error && (
+          <p className="hint" role="status">
+            {activeFeed.error} Showing curated occasion tracks.
           </p>
         )}
         {!feedLoading && !visibleRecommendations.length && (
@@ -570,6 +611,23 @@ export function Discovery({
                   </div>
                 );
               })}
+              {detail.nextPageToken && (
+                <button
+                  type="button"
+                  className="secondary block"
+                  disabled={pageLoading}
+                  onClick={() => void loadMorePlaylistTracks()}
+                >
+                  {pageLoading ? (
+                    <>
+                      <LoaderCircle size={15} className="spin" />
+                      Loading more songs…
+                    </>
+                  ) : (
+                    "Load more songs"
+                  )}
+                </button>
+              )}
             </div>
           )}
         </Dialog>
